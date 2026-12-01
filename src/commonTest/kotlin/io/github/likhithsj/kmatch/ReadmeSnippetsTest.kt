@@ -25,9 +25,15 @@ class ReadmeSnippetsTest {
     }
 
     @Test
-    fun cutoffIsInclusive() {
-        val score = Fuzz.ratio("hello world", "hello world!")
-        assertEquals(score, Fuzz.ratio("hello world", "hello world!", scoreCutoff = score))
+    fun cutoffBoundaryFollowsRapidFuzz() {
+        // The README's warning: a score fed back as the cutoff is NOT
+        // guaranteed to survive. RapidFuzz returns 0.0 here too.
+        assertEquals(83.33333333333334, Fuzz.ratio("aaaaa", "aaaaayy"))
+        assertEquals(0.0, Fuzz.ratio("aaaaa", "aaaaayy", scoreCutoff = 83.33333333333334))
+        // ...and its advice: subtract a small margin.
+        assertEquals(83.33333333333334, Fuzz.ratio("aaaaa", "aaaaayy", scoreCutoff = 83.33333333333334 - 1e-9))
+        val best = extractOne("aaaaa", listOf("zzz", "aaaaayy"), scorer = Scorers.Ratio)!!
+        assertEquals(listOf(1), extractAll("aaaaa", listOf("zzz", "aaaaayy"), scorer = Scorers.Ratio, scoreCutoff = best.score - 1e-9).map { it.index })
     }
 
     @Test
@@ -90,7 +96,7 @@ class ReadmeSnippetsTest {
 
     @Test
     fun parityNotes() {
-        // "How parity is verified" and the Roadmap's 1.0.1 entry.
+        // "How parity is verified" and "What's new in 1.0.1".
         assertEquals(83.33333333333334, Fuzz.partialRatio("abbabbaabba", "bababa"))
         assertEquals(83.33333333333334, Fuzz.partialRatio("abbabbaabba", "bababa", scoreCutoff = 83.33333333333334))
         assertEquals(100.0, Fuzz.tokenSortRatio("Łódź Kaliska", "Kaliska Łódź"))

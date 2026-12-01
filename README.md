@@ -14,7 +14,7 @@ Fast, RapidFuzz-compatible fuzzy string matching for Kotlin Multiplatform.
 
 > **Name note:** several unrelated projects are also called "kmatch"/"KMatcher" (including a Kotlin pattern-matching DSL). This library is fuzzy *string* matching, has no DSL, and lives at the Maven coordinate `io.github.likhithsj:kmatch` — when in doubt, that coordinate is the identity.
 
-**Contents:** [Try it](#try-it) · [Install](#install) · [API at a glance](#api-at-a-glance) · [Scorers](#scorers) · [Extraction](#extraction) · [Dedupe and match highlighting](#dedupe-and-match-highlighting) · [Accent-insensitive search](#accent-insensitive-search) · [How parity is verified](#how-parity-is-verified) · [Performance](#performance) · [Release history and roadmap](#release-history-and-roadmap) · [Samples](#samples) · [Building and testing](#building-and-testing)
+**Contents:** [Try it](#try-it) · [Install](#install) · [API at a glance](#api-at-a-glance) · [Scorers](#scorers) · [Extraction](#extraction) · [Dedupe and match highlighting](#dedupe-and-match-highlighting) · [Accent-insensitive search](#accent-insensitive-search) · [How parity is verified](#how-parity-is-verified) · [Performance](#performance) · [What's new in 1.0.1](#whats-new-in-101) · [Release history and roadmap](#release-history-and-roadmap) · [Samples](#samples) · [Building and testing](#building-and-testing)
 
 ## Try it
 
@@ -30,9 +30,9 @@ implementation("io.github.likhithsj:kmatch:1.0.1")
 
 One dependency line for all 19 targets: JVM/Android, iOS (device + both simulators), macOS, watchOS, tvOS, JS, Wasm, Linux, Windows, Android Native — Gradle selects the right artifact automatically. The JVM artifact targets Java 8 bytecode, so it runs on any JVM from 8 up. Consuming from Swift? See the [SKIE sample](samples/ios-skie/).
 
-**Requirements.** Any JVM from 8 up, with any build tool. The non-JVM artifacts need a reasonably recent Kotlin toolchain in the consuming project; the library is built with Kotlin 2.2.21. There are no transitive dependencies to manage.
+**Requirements.** Any JVM from 8 up. Gradle picks the right artifact from the one coordinate above; Maven and other non-Gradle builds should depend on the JVM artifact directly, `io.github.likhithsj:kmatch-jvm:1.0.1`. The non-JVM artifacts need a reasonably recent Kotlin toolchain in the consuming project; the library is built with Kotlin 2.2.21. The only dependency is the Kotlin standard library.
 
-**Upgrading from 1.0.0.** 1.0.1 is a drop-in replacement: same API, two corrections that bring scores closer to RapidFuzz in narrow situations (a `scoreCutoff` sitting exactly on a score, and no-break spaces in unprocessed non-Latin-1 text). Details are under [Release history](#release-history-and-roadmap) and in [CHANGELOG.md](CHANGELOG.md). If you tuned thresholds against 1.0.0, nothing moves unless you hit one of those two cases.
+**Upgrading from 1.0.0.** 1.0.1 is a drop-in replacement: same API, and the same scores except in two narrow situations where 1.0.0 disagreed with RapidFuzz (a `scoreCutoff` sitting exactly on a score, and no-break spaces in unprocessed non-Latin-1 text). [What's new in 1.0.1](#whats-new-in-101) has the details, the examples, and the short list of minor bugs that 1.0.2 will fix.
 
 Want to see it inside a real app? [`samples/starbucks-menu/`](samples/starbucks-menu/) is an Android + iOS app that pulls a real menu from the web and searches it with kmatch. All samples are listed [below](#samples).
 
@@ -75,7 +75,7 @@ Fuzz.ratio("hello world", "hello world!", scoreCutoff = 99.0) // 0.0
 
 Full surface: `ratio`, `partialRatio`, `tokenSortRatio`, `tokenSetRatio`, `tokenRatio`, `partialTokenSortRatio`, `partialTokenSetRatio`, `partialTokenRatio`, `weightedRatio` (WRatio), `quickRatio` (QRatio), `defaultProcess`.
 
-`scoreCutoff` is inclusive: a result equal to the cutoff is returned, anything below it comes back as 0.0. So a score can be fed back in as the cutoff ("everything at least as good as this") and the match survives.
+`scoreCutoff` behaves exactly as RapidFuzz's `score_cutoff`: a result below it comes back as 0.0. Right at the boundary, floating-point rounding decides, in RapidFuzz and here alike: `Fuzz.ratio("aaaaa", "aaaaayy")` is 83.33333333333334, yet passing that same value as the cutoff returns 0.0 in both libraries. So do not set a cutoff to exactly a score you computed earlier. To ask for "everything at least as good as this one", subtract a small margin: `scoreCutoff = best.score - 1e-9`.
 
 Note that `ratio` is indel-based (insertions and deletions only), **not** normalized Levenshtein: `ratio("myself", "me")` is 50 under indel, 33.3 under Levenshtein. This matches RapidFuzz and fuzzywuzzy semantics and is the single most common porting error.
 
@@ -195,6 +195,71 @@ Same harness (`thirdPartyComparison`), same data, each library's own API; 2,000 
 
 Throughput comparison only — output scales and rounding differ between libraries (kmatch is the one matching RapidFuzz bit-exactly). Both libraries are JVM-test-only dependencies of the benchmark; the shipped artifact stays zero-dependency.
 
+## What's new in 1.0.1
+
+Released on 2026-12-01 to Maven Central for all 19 targets. It is a drop-in replacement for 1.0.0: the API is unchanged, and every score is unchanged except in the two situations below, where 1.0.0 did not match RapidFuzz. Both were found by the new [differential fuzzer](tools/differential-fuzz/), which compares random inputs with RapidFuzz bit for bit.
+
+### Fix 1: a cutoff placed on a partial-ratio score could wipe out the match
+
+```kotlin
+Fuzz.partialRatio("abbabbaabba", "bababa")                                   // 83.33333333333334
+Fuzz.partialRatio("abbabbaabba", "bababa", scoreCutoff = 83.33333333333334)  // 1.0.0: 0.0    1.0.1: 83.33333333333334, as in RapidFuzz
+```
+
+- **What was wrong.** When `scoreCutoff` was within one floating-point step of the true score, the true score itself included, 1.0.0 could return 0.0 where RapidFuzz returns the score. It depended on how the particular score rounds, so most calls were never affected.
+- **Which functions.** `partialRatio`, `partialTokenSortRatio`, `partialTokenSetRatio`, `partialTokenRatio`, `weightedRatio`, and every `extract*` call scoring with them. `weightedRatio` is the default extraction scorer.
+- **When it showed.** Mainly when a result was fed back in as the cutoff. A fixed threshold such as 70 was only affected if an item scored exactly 70.
+- **Cause.** 1.0.0 followed RapidFuzz's pure-Python fallback, which compares every candidate window on the 0-1 scale. The C++ backend, which is what `pip install rapidfuzz` users run, compares full-length windows on the 0-100 scale and prefix/suffix windows on the 0-1 scale. The two scales disagree by one floating-point step for some scores. 1.0.1 mirrors the C++ code path.
+- **What did not change.** The boundary still behaves as RapidFuzz's does, quirks included (see [Scorers](#scorers)): this fix makes kmatch agree with RapidFuzz there, it does not make the boundary "always inclusive".
+
+### Fix 2: no-break spaces did not separate words in non-Latin-1 text
+
+```kotlin
+Fuzz.tokenSortRatio("Łódź\u00A0Kaliska", "Kaliska Łódź")   // 1.0.0: 58.33333333333333    1.0.1: 100.0, as in RapidFuzz
+Fuzz.tokenSortRatio("Zürich\u00A0HB", "HB Zürich")          // 66.66666666666667 in both versions, and in RapidFuzz
+```
+
+- **What was wrong.** RapidFuzz's C++ tokenizer treats the no-break space (U+00A0) and the next-line character (U+0085) as word separators only in strings that contain at least one character above U+00FF. 1.0.0 never split on them. The second example is all Latin-1, so the no-break space is correctly an ordinary character there.
+- **Which functions.** `tokenSortRatio`, `tokenSetRatio`, `tokenRatio`, the three `partialToken*` scorers and `weightedRatio`, on input that has not been through a processor.
+- **Who was never affected.** Anyone passing `defaultProcess` or `searchFold`, because both already turn these characters into plain spaces.
+- **Cause.** The separator table was probed from RapidFuzz using narrow strings only. The generator now probes narrow and wide strings, and the tokenizer decides per input string.
+
+### Do you need to upgrade?
+
+Upgrading is safe for everyone, and thresholds tuned against 1.0.0 keep working. You specifically want 1.0.1 if you compute a cutoff from an earlier score, or if you score unprocessed text that can contain no-break spaces, which is common in text copied from web pages.
+
+### How it was verified
+
+- **Golden vectors: 3,260 to 4,380.** The new ones pin both fixes, including cutoffs placed exactly on a score and one floating-point step either side. 160 of them fail on 1.0.0. All pass on JVM, JS, Wasm, Linux native, macOS and the iOS simulator.
+- **Differential fuzzing: 0 mismatches in 1,012,086 comparisons** with RapidFuzz 3.14.5 across two seeds. The same test finds 4,272 mismatches in 1.0.0's first 254,043.
+- **A wider run on the release commit: 0 mismatches in a further 369,336 cases**, adding multi-field extraction, custom scorers, `dedupe`, the accent fold over every Unicode code point, strings up to 3,700 code points, and extreme cutoffs.
+- **Generated files** (golden vectors, Unicode tables, fold table) regenerate byte-identical from the pinned RapidFuzz and Unicode versions.
+
+### Also new in the repository
+
+These came with the release but are not part of the published artifact:
+
+- [`samples/starbucks-menu`](samples/starbucks-menu/): a Compose Multiplatform app for Android and iOS that searches a real menu pulled from the web.
+- [`tools/differential-fuzz`](tools/differential-fuzz/): the fuzzer that found both bugs.
+- [CHANGELOG.md](CHANGELOG.md), covering every release.
+- `ReadmeSnippetsTest`, which compiles and asserts the README's examples so they cannot drift from the code.
+
+### Known issues, to be fixed in 1.0.2
+
+A full review after the release found a few minor bugs. All of them were already present in 1.0.0, none affects the RapidFuzz parity of the scorers, and three of the four are confined to kmatch's own accent fold. **1.0.2 will be a small bug-fix release for these, again with no API change:**
+
+- **`searchFold` / `stripAccents` split Japanese voiced kana and Thai or Lao vowel signs.** `が` is decomposed into `か` plus a combining mark, which `searchFold` then turns into a space, so `がっこう` becomes `か っこう` and unrelated words can look similar. Until 1.0.2, use `defaultProcess` instead of `searchFold` for Japanese, Thai or Lao text.
+- **`searchFold` / `stripAccents` delete four Hebrew punctuation marks**, including the maqaf hyphen (U+05BE), which joins the words on either side into one. `defaultProcess` handles them correctly.
+- **Capital sharp s is not folded.** `ß` folds to `ss` but `ẞ` (U+1E9E) is left alone, so `STRAẞE` and `Straße` do not match under `searchFold`.
+- **Multi-field `extractAll` can report a score of -1.0** when a custom `Scorer` returns an invalid value (NaN or negative) and the cutoff is negative. The built-in scorers never do this.
+
+Two differences from the Python libraries are also under review for 1.0.2, where they will be either aligned or documented. Neither is new in 1.0.1:
+
+- **Extraction keeps the cutoff at full precision.** `rapidfuzz.process` rounds `score_cutoff` to 32-bit precision before comparing; kmatch's `extract*` functions do not. Results differ only when a cutoff lies within about a millionth of a score.
+- **`dedupe` is not identical to any one Python version.** Among equally long duplicates it keeps the alphabetically smallest, as old fuzzywuzzy did, while current thefuzz keeps the greatest; and unlike both, it applies no text cleanup unless you pass a `processor`.
+
+Found something else? [Open an issue](https://github.com/likhithsj/kmatch/issues).
+
 ## Release history and roadmap
 
 Full notes for every release are in [CHANGELOG.md](CHANGELOG.md).
@@ -203,10 +268,9 @@ Full notes for every release are in [CHANGELOG.md](CHANGELOG.md).
 - ✅ **0.3.0** (first release on Maven Central) — generic extraction, `dedupe`, `matchingRanges`, published benchmarks, playground, API docs.
 - ✅ **0.3.1** (released) — JVM artifact targets Java 8 bytecode, so it loads on any JVM from 8 up.
 - ✅ **1.0.0** (released) — API freeze, closing the early-adopter feedback round: built-in accent folding (`searchFold`, `stripAccents`) and multi-field extraction (`keySelectors`, best field wins) shipped. The prepared-query cache stays internal (extraction uses it automatically) and lazy `Sequence` extraction is deferred — both can be added later without breaking anything, which is the test an API freeze has to pass.
-- ✅ **1.0.1** (released, current) — two RapidFuzz parity fixes found by differential fuzzing. No API change; scores move only in these two situations, toward RapidFuzz:
-  - `partialRatio` and everything built on it (`partialTokenSortRatio`, `partialTokenSetRatio`, `partialTokenRatio`, `weightedRatio`, and extraction with them) could return 0.0 when `scoreCutoff` was within one floating-point step of the true score — the true score itself included. It depended on how the particular score rounds, so most calls were unaffected. `Fuzz.partialRatio("abbabbaabba", "bababa")` is 83.33333333333334; passing that back as the cutoff returned 0.0 in 1.0.0 and returns the score in 1.0.1.
-  - Token scorers on unprocessed input did not split on NBSP (U+00A0) or NEL (U+0085) in strings containing a character above U+00FF. `tokenSortRatio("Łódź\u00A0Kaliska", "Kaliska Łódź")` was 58.3 in 1.0.0 and is 100.0 in 1.0.1, as in RapidFuzz. Input that goes through `defaultProcess` or `searchFold` was never affected.
-- **Next (1.x candidates, additive only)** — a public prepared-query API, lazy `Sequence` extraction, weighted multi-field scoring. Driven by adopter feedback: [open an issue](https://github.com/likhithsj/kmatch/issues).
+- ✅ **1.0.1** (released 2026-12-01, current) — two RapidFuzz parity fixes found by differential fuzzing: cutoffs placed on a partial-ratio score, and no-break spaces as word separators in non-Latin-1 text. No API change. Details in [What's new in 1.0.1](#whats-new-in-101).
+- 🔧 **1.0.2** (planned, bug fixes only) — the minor issues listed under [Known issues](#known-issues-to-be-fixed-in-102): the accent fold for Japanese, Thai, Lao and Hebrew text and for capital `ẞ`, and an edge case in multi-field extraction with misbehaving custom scorers. No API change.
+- **After that (1.x candidates, additive only)** — faster extraction with the default scorer (reusing the query's match masks as the `ratio`-family presets already do), faster `partialRatio` on very long inputs, a public prepared-query API, lazy `Sequence` extraction, weighted multi-field scoring. Driven by adopter feedback: [open an issue](https://github.com/likhithsj/kmatch/issues).
 
 ## Samples
 
@@ -216,7 +280,7 @@ Full notes for every release are in [CHANGELOG.md](CHANGELOG.md).
 | [`samples/menu-search`](samples/menu-search/) | Integrating with an app-shaped model: category tree + keyword aliases, one `extractTop` call, holiday-boost ranking, old-vs-new comparison tests. **Start here if you're integrating.** |
 | [`samples/migrate-fuzzywuzzy`](samples/migrate-fuzzywuzzy/) | Migrating off `me.xdrop:fuzzywuzzy` behind the same interactor signature, with the identity-bug evidence and a migration checklist. |
 | [`samples/ios-skie`](samples/ios-skie/) | Calling kmatch from Swift through SKIE, with assertions. |
-| [`samples/consumer-check`](samples/consumer-check/) + [`-android`](samples/consumer-check-android/) | The consumers of the *published* artifact behind [VERIFICATION.md](VERIFICATION.md): tests executed on 13 environments, compile checks on four more targets. |
+| [`samples/consumer-check`](samples/consumer-check/) + [`-android`](samples/consumer-check-android/) | The consumers of the *published* artifact behind [VERIFICATION.md](VERIFICATION.md): tests executed on 13 environments (JVM on Java 8, 11, 17 and 21, Android, JS, Wasm, Linux, Windows, macOS, and the iOS, watchOS and tvOS simulators). |
 
 ## Building and testing
 
