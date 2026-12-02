@@ -15,7 +15,7 @@ Fast, RapidFuzz-compatible fuzzy string matching for Kotlin Multiplatform.
 
 > **Name note:** several unrelated projects are also called "kmatch"/"KMatcher" (including a Kotlin pattern-matching DSL). This library is fuzzy *string* matching, has no DSL, and lives at the Maven coordinate `io.github.likhithsj:kmatch` — when in doubt, that coordinate is the identity.
 
-**Contents:** [Try it](#try-it) · [Install](#install) · [API at a glance](#api-at-a-glance) · [Scorers](#scorers) · [Extraction](#extraction) · [Prepared choices](#search-the-same-collection-repeatedly-preparechoices) · [Weighted fields](#weighted-fields) · [Inclusive cutoffs](#inclusive-cutoffs) · [Dedupe and match highlighting](#dedupe-and-match-highlighting) · [Accent-insensitive search](#accent-insensitive-search) · [Search-as-you-type scoring](#search-as-you-type-scoring-experimental) · [How parity is verified](#how-parity-is-verified) · [Performance](#performance) · [What's new in 1.1.0](#whats-new-in-110) · [What was new in 1.0.1](#what-was-new-in-101) · [Release history and roadmap](#release-history-and-roadmap) · [Samples](#samples) · [Building and testing](#building-and-testing)
+**Contents:** [Try it](#try-it) · [Install](#install) · [API at a glance](#api-at-a-glance) · [Scorers](#scorers) · [Extraction](#extraction) · [Prepared choices](#search-the-same-collection-repeatedly-preparechoices) · [Weighted fields](#weighted-fields) · [Inclusive cutoffs](#inclusive-cutoffs) · [Dedupe and match highlighting](#dedupe-and-match-highlighting) · [Accent-insensitive search](#accent-insensitive-search) · [Search-as-you-type scoring](#search-as-you-type-scoring-experimental) · [Using kmatch from Swift](#using-kmatch-from-swift) · [How parity is verified](#how-parity-is-verified) · [Performance](#performance) · [What's new in 1.1.0](#whats-new-in-110) · [What was new in 1.0.1](#what-was-new-in-101) · [Release history and roadmap](#release-history-and-roadmap) · [Samples](#samples) · [Building and testing](#building-and-testing)
 
 ## Try it
 
@@ -53,6 +53,7 @@ Everything is in the package `io.github.likhithsj.kmatch`.
 | Collapse near-duplicates | `dedupe` |
 | Show why something matched | `matchingRanges` (with a `Folding` for text scored through a processor; *new in 1.1.0*), `matchingBlocks`, `Fuzz.partialRatioAlignment` (*new in 1.1.0*) |
 | Score while the user is still typing | `Fuzz.tokenPrefixRatio`, `Scorers.TokenPrefixRatio`. *New in 1.1.0, experimental* |
+| Call kmatch from Swift | The same API; the few names Swift spells differently are listed under [Using kmatch from Swift](#using-kmatch-from-swift) |
 
 Every scorer and every `extract*` function takes an optional `processor` and an optional `scoreCutoff`. The sections below go through each row; the [API reference](https://likhithsj.github.io/kmatch/api/) has the full signatures.
 
@@ -255,6 +256,45 @@ extractTop("ice la", names, scorer = Scorers.TokenPrefixRatio, processor = ::sea
 
 Each query word takes its best score against the equally long prefix of any word in the choice, and the result is the average over the query's words, weighted by their length. Words are separated by any Unicode whitespace. Every word of the query counts, so a choice that covers only part of a multi-word query cannot reach a high score. The query is the first argument (the scorer is not symmetric). This is kmatch's own scorer; RapidFuzz has no counterpart, so there is no parity to check, and the fuzzer verifies it against a reference written from this definition.
 
+## Using kmatch from Swift
+
+Android and every other Kotlin caller use the names exactly as they are written in this README. Swift sees kmatch through the framework your shared module builds, and Kotlin's Objective-C export spells a few things differently. This is the complete list for kmatch; everything not in it (every function, class, property and scorer name) is spelled as in Kotlin.
+
+| Kotlin | Swift | Why |
+|---|---|---|
+| `Fuzz.ratio(a, b)` | `Fuzz.shared.ratio(s1:s2:processor:scoreCutoff:)` | A Kotlin `object` is reached through `.shared` |
+| `Scorers.WeightedRatio` | `Scorers.shared.WeightedRatio` | The same |
+| `extractOne(...)`, `extractTop(...)`, `extractSorted(...)`, `extractAll(...)` | `ExtractKt.extractOne(...)` and so on | Top-level functions sit on a class named after their file |
+| `dedupe(...)` | `DedupeKt.dedupe(...)` | |
+| `defaultProcess(s)` | `ProcessKt.defaultProcess(s:)` | |
+| `stripAccents(s)`, `searchFold(s)`, `searchFoldCompact(s)` | `FoldKt.searchFold(s:)` and so on | |
+| `matchingBlocks(...)`, `matchingRanges(...)` | `AlignKt.matchingRanges(query:choice:)`, `AlignKt.matchingRanges(query:choice:folding:)` | |
+| `prepareChoices(...)` | `FieldsKt.prepareChoices(choices:processor:)`, `(choices:keySelector:processor:)`, `(choices:fields:processor:)` | |
+| `scorer.inclusive()` | `ExtractKt.inclusive(scorer)` | An extension function takes its receiver as an argument |
+| `Folding.SearchFold` | `Folding.searchFold` (also `.defaultProcess`, `.stripAccents`, `.searchFoldCompact`) | Enum cases start in lower case |
+| `result.copy(...)` | `result.doCopy(...)` | `copy` is taken in Objective-C |
+| `toString()`, `hashCode()`, `equals(other)` | `description()`, `hash()`, `isEqual(other)` | The usual mapping for any Kotlin class |
+
+Three more things to know on the Swift side:
+
+- **Every argument is passed.** Kotlin default arguments are not exported, so `processor` and `scoreCutoff` are written out, with `nil` for "none".
+- **Types.** `Double?` arrives as `KotlinDouble?`, `Int` as `Int32`, `IntRange` as `KotlinIntRange`, and a `List` as a Swift array.
+- **Export kmatch from your framework**, as [`samples/ios-skie`](samples/ios-skie/) does (`api(...)` on the dependency and `export(...)` in the framework block). Without the export, Kotlin exposes only the kmatch types that your own declarations mention.
+
+```swift
+import Shared   // your framework
+
+let score = Fuzz.shared.ratio(s1: "this is a test", s2: "this is a test!", processor: nil, scoreCutoff: nil)
+
+let fold: (String) -> String = { s in FoldKt.searchFoldCompact(s: s) }
+let menu = FieldsKt.prepareChoices(choices: names, processor: fold)        // once, when the data loads
+let top = menu.extractTop(query: "caffe late", limit: 5, scorer: Scorers.shared.WeightedRatio, scoreCutoff: nil)
+
+let ranges = AlignKt.matchingRanges(query: "caffe", choice: "Caffè Latte", folding: Folding.searchFold)
+```
+
+No kmatch name collides with another on export (Kotlin marks a collision with a trailing underscore, and there is none), and no Swift name changed in this release: every declaration in the framework header of 1.0.1 is present, with the same spelling, in 1.1.0. If your app already has a type called `Field` or `Scorer`, Swift tells them apart by module (`Shared.Field`).
+
 ## How parity is verified
 
 `tools/generate_vectors.py` pins RapidFuzz 3.14.5 and emits `GoldenVectors.kt` — 4,608 cases with the answer RapidFuzz gave: 1,680 plain scores, 2,700 `scoreCutoff` cases and 228 `partial_ratio_alignment` cases (score and positions). They cover plain ASCII, accented Latin, astral-plane characters, empty strings, strings past 64 code points, token edge cases, non-Latin scripts through `defaultProcess`, token separators that depend on the string, and cutoffs placed exactly on a score and one floating-point step either side of it. CI asserts **exact** float64 equality on every tested target and regenerates the vectors to catch drift.
@@ -351,10 +391,12 @@ If you store folded text (a search index built with `searchFold`), rebuild it af
 - **Golden vectors: 4,380 to 4,608.** The 228 new ones pin `partialRatioAlignment` (score and positions, with and without cutoffs). All pass on JVM, JS, Wasm and Linux native.
 - **Differential fuzzing: 0 mismatches in 2,216,806 comparisons** across four seeds. The fuzzer was extended to every addition: `partialRatioAlignment` and prepared choices are compared with RapidFuzz itself; weighted fields, inclusive cutoffs, `tokenPrefixRatio` and the fold (every Unicode code point) are compared with references written from their definitions; fold-aware ranges are checked for well-formedness on random input.
 - **Compatibility.** The 1.0.1 test suite and the sample projects compile and pass against the new sources without modification, and a comparison of the public JVM signatures of 1.0.1 and 1.1.0 shows none removed or changed.
+- **Swift.** A framework built from the 1.1.0 sources was compared, on macOS, with one built from the published 1.0.1: no declaration of the 1.0.1 header is missing or renamed, Swift code written for 1.0.1 compiles and passes against the new framework without modification, and the additions are exercised from Swift ([names](#using-kmatch-from-swift)).
 - **Independent review** of the new code before release, which led to four fixes that are part of this version.
 
+<a id="whats-new-in-101"></a>
+
 ## What was new in 1.0.1
-## What's new in 1.0.1
 
 Released on 2026-12-01 to Maven Central for all 19 targets. It is a drop-in replacement for 1.0.0: the API is unchanged, and every score is unchanged except in the two situations below, where 1.0.0 did not match RapidFuzz. Both were found by the new [differential fuzzer](tools/differential-fuzz/), which compares random inputs with RapidFuzz bit for bit.
 
