@@ -22,6 +22,8 @@ kotlin {
     }
 
     sourceSets {
+        // Code that needs API newer than the pinned published version.
+        if (System.getenv("KMATCH_LOCAL") == "1") commonMain { kotlin.srcDir("src-local/kotlin") }
         commonMain.dependencies {
             // The published artifact from Maven Central -- exactly what any
             // iOS team would depend on. Not a project() dependency.
