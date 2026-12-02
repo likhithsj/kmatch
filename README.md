@@ -362,6 +362,26 @@ A feature release. Everything in it is an addition: the API that was frozen in 1
 | `searchFoldCompact` | `searchFold` without the doubled spaces punctuation leaves behind | [Accent-insensitive search](#accent-insensitive-search) |
 | `Fuzz.tokenPrefixRatio`, `Scorers.TokenPrefixRatio` | Scoring for unfinished words and multi-word queries. Experimental | [Search-as-you-type](#search-as-you-type-scoring-experimental) |
 
+### What it replaces in your own code
+
+Each addition came from a workaround that code built on 1.0.x had to carry. If you wrote one of these yourself, this is what takes its place:
+
+| What you had to write on 1.0.x | What does it in 1.1.0 |
+|---|---|
+| Two extraction passes, one over names and one over tags, then multiplying the tag scores by a weight, checking the cutoff again and removing duplicate items | `prepareChoices(items, listOf(Field({ it.name }), Field({ it.tags.joinToString(" ") }, weight = 0.85)))`: one call, one result per item, the cutoff applied to the weighted score, and `field` / `rawScore` telling you which field matched |
+| Your own cache of processed names, so that the menu is not cleaned up again on every keystroke | `prepareChoices(items, keySelector, processor)` once, then `extractOne` / `extractTop` / `extractSorted` / `extractAll` on the result |
+| Nothing you could write: extraction with the default scorer did not reuse the query's preparation from one choice to the next | `Scorers.WeightedRatio` now prepares the query once per scan, about 1.8× faster, with no change to your code |
+| Passing the cutoff minus `1e-9` and checking `score >= cutoff` again afterwards | `Scorers.Ratio.inclusive()`, on any scorer. The plain scorers keep RapidFuzz's boundary |
+| No safe way to highlight a match when the text was scored through `searchFold`, because the positions referred to the folded text | `matchingRanges(query, choice, Folding.SearchFold)`: positions in the string you display |
+| `searchFold` followed by your own regex to squeeze repeated spaces | `searchFoldCompact` |
+| Relying on `partialRatio` inside the default scorer to rank "Latte" above "Chocolate" for the query "lat" | `Fuzz.tokenPrefixRatio` / `Scorers.TokenPrefixRatio` (experimental; kmatch's own scorer, RapidFuzz has no equivalent) |
+| Avoiding `searchFold` for Japanese, Thai, Lao or Hebrew text | The fold fixes listed under [Fixed](#fixed) below |
+
+Two of these are not exact stand-ins for what you may have had:
+
+- **A field is one string per item.** A product with several tags is searched through its tags joined into one string, which scores the joined text; that is not the same as scoring each tag on its own and keeping the best. `Scorers.TokenSetRatio` on that field, as in [Weighted fields](#weighted-fields), is the closest to per-tag matching.
+- **Fold-aware highlighting takes a `Folding`, not any function.** It covers the four built-in normalizations (`DefaultProcess`, `StripAccents`, `SearchFold`, `SearchFoldCompact`). Text scored through a processor of your own cannot be mapped back.
+
 ### Faster
 
 - **Extraction with the default scorer is about 1.8× faster** (57 ms to 31 ms for 20,000 choices on the benchmark machine), and so are `TokenSetRatio`, `TokenRatio`, `PartialTokenSetRatio` and `PartialTokenRatio`: the query's words and bit masks are now prepared once per scan for every preset, not only for the `ratio` family.
