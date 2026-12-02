@@ -2,7 +2,7 @@
 # is a release built with Kotlin 2.2.x so its metadata is readable by 2.2.21.
 [versions]
 kotlin = "2.2.21"
-kmatch = "1.0.1"
+kmatch = "1.1.0"
 agp = "8.13.2"
 composeMultiplatform = "1.9.3"
 androidx-activity = "1.12.4"

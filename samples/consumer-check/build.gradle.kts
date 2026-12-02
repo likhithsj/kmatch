@@ -38,7 +38,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.likhithsj:kmatch:1.0.1")
+            implementation("io.github.likhithsj:kmatch:1.1.0")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
