@@ -38,6 +38,8 @@ another package exporting a class named `Field` has to import one by name.
   (`DefaultProcess`, `StripAccents`, `SearchFold`, `SearchFoldCompact`).
   Finds the match on the folded text and returns ranges into the original
   string, for highlighting text that was scored through a processor.
+  From Swift the entries are `Folding.defaultProcess`, `.stripAccents`,
+  `.searchFold` and `.searchFoldCompact`.
 - **`Fuzz.partialRatioAlignment`** and `ScoreAlignment`. RapidFuzz's
   `partial_ratio_alignment`: the score of `partialRatio` plus the positions
   it was found at, as UTF-16 indices. Returns null below the cutoff. Bit-exact
