@@ -30,7 +30,7 @@ let top = prepared.extractTop(query: "new york", limit: 2, scorer: Scorers.share
 check("prepared.extractTop", top.count == 2 && top[0].index == 1 && top[1].index == 2)
 
 // 2. Weighted fields, with a Kotlin class from this framework as the item.
-let weighted = SampleKt.kotlinSide110()
+let weighted = Sample110Kt.kotlinSide110()
 check("kotlinSide110 (weighted fields, folded ranges, inclusive cutoff from Kotlin)", weighted == 100.0)
 
 // 3. Inclusive cutoff.

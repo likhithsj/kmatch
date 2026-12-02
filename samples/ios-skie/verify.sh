@@ -20,7 +20,16 @@ build() {
 }
 declarations() {
     # Every declaration a Swift or Objective-C caller can name, one per line.
-    grep -E '^(\+|-|@interface|@protocol|@property|__attribute__)' "$1" | sed -E 's/[[:space:]]+/ /g' | LC_ALL=C sort -u
+    # Forward declarations ("@protocol A, B;") are split into one name per line, so
+    # a new name in such a list is an addition, not a change to the old names.
+    grep -E '^(\+|-|@interface|@protocol|@class|@property|__attribute__)' "$1" | sed -E 's/[[:space:]]+/ /g' |
+        awk '/^@(protocol|class) [^;]*;$/ {
+                 kind = $1; sub(/^@(protocol|class) /, ""); sub(/;$/, "")
+                 n = split($0, names, /, */)
+                 for (i = 1; i <= n; i++) print kind " " names[i] ";"
+                 next
+             }
+             { print }' | LC_ALL=C sort -u
 }
 run_swift() {
     mkdir -p build/swift

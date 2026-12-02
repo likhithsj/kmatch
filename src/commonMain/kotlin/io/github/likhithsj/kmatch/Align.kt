@@ -1,5 +1,8 @@
 package io.github.likhithsj.kmatch
 
+import kotlin.experimental.ExperimentalObjCName
+import kotlin.native.ObjCName
+
 /*
  * Alignment recovery for match highlighting.
  *
@@ -82,17 +85,22 @@ public fun matchingRanges(query: String, choice: String): List<IntRange> =
  * the normalized text, the way the scorer did, and reports positions in the
  * original string.
  */
+@OptIn(ExperimentalObjCName::class)
 public enum class Folding {
     /** [defaultProcess]: lowercase, punctuation to spaces, trimmed. */
+    @ObjCName("defaultProcess")
     DefaultProcess,
 
     /** [stripAccents]: accents and compatibility forms folded, case kept. */
+    @ObjCName("stripAccents")
     StripAccents,
 
     /** [searchFold]: [stripAccents] then [defaultProcess]. */
+    @ObjCName("searchFold")
     SearchFold,
 
     /** [searchFoldCompact]: [searchFold] with runs of spaces collapsed. */
+    @ObjCName("searchFoldCompact")
     SearchFoldCompact,
 }
 
