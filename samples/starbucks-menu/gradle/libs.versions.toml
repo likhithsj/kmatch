@@ -1,8 +1,8 @@
-# Kotlin matches the version kmatch 1.0.0 was built with. Every library below
+# Kotlin matches the version kmatch is built with. Every library below
 # is a release built with Kotlin 2.2.x so its metadata is readable by 2.2.21.
 [versions]
 kotlin = "2.2.21"
-kmatch = "1.0.0"
+kmatch = "1.0.1"
 agp = "8.13.2"
 composeMultiplatform = "1.9.3"
 androidx-activity = "1.12.4"

@@ -10,11 +10,24 @@ never folds accents. It encodes kmatch's own opt-in search fold:
 Dropped mark ranges (kept conservative on purpose -- Indic and Southeast
 Asian marks ARE vowels and are left intact):
   U+0300..U+036F  combining diacritical marks (Latin/Greek/Cyrillic accents)
-  U+0591..U+05C7  Hebrew points and cantillation
+  U+0591..U+05C7  Hebrew points and cantillation -- MARKS ONLY. The four
+                  punctuation characters inside that range (U+05BE maqaf,
+                  U+05C0 paseq, U+05C3 sof pasuq, U+05C6 nun hafukha) are
+                  NOT dropped: deleting a maqaf would fuse the two words it
+                  joins. They stay, and defaultProcess turns them into
+                  spaces like any other punctuation.
   U+064B..U+065F, U+0670  Arabic harakat
 
+A code point is left completely untouched when its fold would still contain
+a combining mark (any category M*) that is not dropped above. Without this
+rule NFKD shreds text in scripts whose marks carry meaning: Japanese voiced
+kana (U+304C -> U+304B + U+3099), Thai/Lao SARA AM (U+0E33 -> U+0E4D +
+U+0E32), Indic nukta letters, Tibetan stacks. The leftover mark is not a word
+character, so defaultProcess would then replace it with a space and split the
+word in two.
+
 Non-decomposable Latin letters folded explicitly: o/O for ø/Ø, ae/AE, oe/OE,
-ss for ß, l/L for ł/Ł, d/D for đ/Đ and ð/Ð, th/TH for þ/Þ, h/H, t/T, i for ı.
+ss/SS for ß/ẞ, l/L for ł/Ł, d/D for đ/Đ and ð/Ð, th/TH for þ/Þ, h/H, t/T, i for ı.
 
 Hangul syllables (U+AC00..U+D7A3) are deliberately NOT decomposed to jamo:
 the fold targets accent/width/ligature noise, not script decomposition.
@@ -37,9 +50,12 @@ OUT = Path(__file__).resolve().parent.parent / (
 )
 MAX_CP = 0x110000
 
+# Punctuation that sits inside the Hebrew points block; never dropped.
+HEBREW_PUNCTUATION = {0x05BE, 0x05C0, 0x05C3, 0x05C6}
+
 STRIP = (
     set(range(0x0300, 0x0370))
-    | set(range(0x0591, 0x05C8))
+    | (set(range(0x0591, 0x05C8)) - HEBREW_PUNCTUATION)
     | set(range(0x064B, 0x0660))
     | {0x0670}
 )
@@ -48,7 +64,7 @@ EXTRA = {
     "ø": "o", "Ø": "O",            # ø Ø
     "æ": "ae", "Æ": "AE",          # æ Æ
     "œ": "oe", "Œ": "OE",          # œ Œ
-    "ß": "ss",                           # ß
+    "ß": "ss", "\u1e9e": "SS",          # ß ẞ
     "ł": "l", "Ł": "L",            # ł Ł
     "đ": "d", "Đ": "D",            # đ Đ
     "ð": "d", "Ð": "D",            # ð Ð
@@ -66,7 +82,12 @@ def fold(cp: int) -> str:
         if ord(ch) in STRIP:
             continue
         out.append(EXTRA.get(ch, ch))
-    return "".join(out)
+    folded = "".join(out)
+    # A mark that survives carries meaning in its script (see the header):
+    # leave the whole code point as it was.
+    if folded != s and any(unicodedata.category(ch).startswith("M") for ch in folded):
+        return s
+    return folded
 
 
 def kotlin_escape(s: str) -> str:

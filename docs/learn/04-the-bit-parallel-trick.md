@@ -98,12 +98,18 @@ That's what `prepareScorer` (`CachedScorer.kt`) sets up, and why calling
 `extract*` beats writing your own loop over `Fuzz.ratio` — your loop would
 rebuild the masks for every single item.
 
-One precision: the masks are reused for the scorers whose work is a single
-comparison against the query — `Scorers.Ratio`, `QuickRatio`,
-`TokenSortRatio`, `PartialRatio`, `PartialTokenSortRatio`. The others,
-including the default `WeightedRatio`, still convert the query to code
-points only once, but they compare several derived strings per item and
-build masks for those as they go.
+Since 1.1.0 this holds for all ten presets. The simple ones (`Ratio`,
+`PartialRatio`, ...) need one set of masks, for the query as typed. The
+composite ones, including the default `WeightedRatio`, also compare the
+query's *sorted words*, so `PreparedQuery` (in `Fuzz.kt`) keeps the query's
+words, their sorted form and a second set of masks for it, each built the
+first time a scorer asks. Only strings that depend on the item as well (the
+words the two sides do not share, in the token-set scorers) are still built
+per item.
+
+`prepareChoices` (`Fields.kt`) applies the same idea to the other side: the
+items' text is processed and converted once, when the collection is
+prepared, instead of on every search.
 
 ## The third trick: don't compare at all
 

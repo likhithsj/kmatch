@@ -6,7 +6,7 @@ plugins {
 dependencies {
     // The version only matters with KMATCH_VERSION set; otherwise the
     // composite build substitutes the repository sources.
-    implementation("io.github.likhithsj:kmatch:${System.getenv("KMATCH_VERSION")?.takeIf { it.isNotBlank() } ?: "1.0.0"}")
+    implementation("io.github.likhithsj:kmatch:${System.getenv("KMATCH_VERSION")?.takeIf { it.isNotBlank() } ?: "1.1.0"}")
 }
 
 application {

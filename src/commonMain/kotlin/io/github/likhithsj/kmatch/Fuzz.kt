@@ -1,7 +1,9 @@
 package io.github.likhithsj.kmatch
 
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * RapidFuzz-compatible fuzzy string scorers.
@@ -9,7 +11,8 @@ import kotlin.math.max
  * Every function returns exactly what the corresponding `rapidfuzz.fuzz`
  * function returns (0-100 scale, `Double`), verified against golden vectors
  * generated from a pinned RapidFuzz version. Any change to an output here is a
- * breaking change by definition.
+ * breaking change by definition. The one exception is [tokenPrefixRatio],
+ * which is kmatch's own, has no RapidFuzz counterpart, and is experimental.
  *
  * All scorers accept an optional [processor] applied to both inputs first
  * (pass [defaultProcess] for RapidFuzz's default preprocessing) and an
@@ -153,6 +156,75 @@ public object Fuzz {
         return ratioCps(a, b, scoreCutoff ?: 0.0)
     }
 
+
+    /**
+     * [partialRatio] together with WHERE its best alignment sits (RapidFuzz
+     * `fuzz.partial_ratio_alignment`): the stretch of the longer string that
+     * the shorter one matched best.
+     *
+     * Bit-exact with RapidFuzz for the score and for which window is
+     * reported when several tie. Positions are UTF-16 char indices into the
+     * strings as scored (after [processor], when one is given), end
+     * exclusive, so `s2.substring(destStart, destEnd)` is the matched part.
+     * RapidFuzz reports code point indices; the two only differ for
+     * astral-plane characters.
+     *
+     * Returns null when the score is below [scoreCutoff], as RapidFuzz
+     * returns `None`.
+     *
+     * ```kotlin
+     * Fuzz.partialRatioAlignment("lat", "iced latte")
+     * // ScoreAlignment(score=100.0, srcStart=0, srcEnd=3, destStart=5, destEnd=8)
+     * ```
+     */
+    public fun partialRatioAlignment(
+        s1: String,
+        s2: String,
+        processor: ((String) -> String)? = null,
+        scoreCutoff: Double? = null,
+    ): ScoreAlignment? {
+        val (a, b) = preprocess(s1, s2, processor)
+        val cutoff = scoreCutoff ?: 0.0
+        val r = partialRatioAlignmentCps(a, b, cutoff)
+        if (!(r.score >= cutoff)) return null
+        val offA = charOffsets(a)
+        val offB = charOffsets(b)
+        return ScoreAlignment(r.score, offA[r.srcStart], offA[r.srcEnd], offB[r.destStart], offB[r.destEnd])
+    }
+
+    /**
+     * How well the words of a query ([s1]) match the BEGINNINGS of words in a
+     * candidate ([s2]): a scorer for search-as-you-type, where the last word
+     * is usually unfinished.
+     *
+     * Each query word is compared (with [ratio]) to the equally long prefix
+     * of every candidate word and takes its best; the result is the average
+     * over the query words, weighted by their length. So:
+     *
+     *  - `"lat"` scores 100 against `"latte"` but 0 against `"chocolate"`,
+     *    which merely contains those letters mid-word;
+     *  - every query word counts: `"iced tea"` scores 100 against
+     *    `"iced black tea"` and about 71 against `"iced latte"`;
+     *  - typos are still tolerated: `"capu"` against `"cappuccino"` is 75.
+     *
+     * Like every scorer it is case-sensitive unless you pass a [processor].
+     * Words are separated by any Unicode whitespace, no-break spaces included.
+     *
+     * Not symmetric: [s1] is the query. Returns 0 when either side has no
+     * words. **This is kmatch's own scorer, not part of RapidFuzz**, and it is
+     * experimental: its definition may still change.
+     */
+    @ExperimentalKmatchApi
+    public fun tokenPrefixRatio(
+        s1: String,
+        s2: String,
+        processor: ((String) -> String)? = null,
+        scoreCutoff: Double? = null,
+    ): Double {
+        val (a, b) = preprocess(s1, s2, processor)
+        return tokenPrefixRatioCps(a, b, scoreCutoff ?: 0.0)
+    }
+
     private fun preprocess(
         s1: String,
         s2: String,
@@ -163,6 +235,31 @@ public object Fuzz {
         return a.toCodePoints() to b.toCodePoints()
     }
 }
+
+/**
+ * The result of [Fuzz.partialRatioAlignment]: the [score] and the aligned
+ * stretches `s1[srcStart until srcEnd)` and `s2[destStart until destEnd)`,
+ * as UTF-16 char indices.
+ */
+public data class ScoreAlignment(
+    val score: Double,
+    val srcStart: Int,
+    val srcEnd: Int,
+    val destStart: Int,
+    val destEnd: Int,
+)
+
+/**
+ * Marks API that is new and may still change in a later release, unlike the
+ * rest of the library, whose API has been frozen since 1.0.0.
+ */
+@RequiresOptIn(
+    message = "This kmatch API is experimental and may change in a future release.",
+    level = RequiresOptIn.Level.WARNING,
+)
+@Retention(AnnotationRetention.BINARY)
+@Target(AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY, AnnotationTarget.CLASS)
+public annotation class ExperimentalKmatchApi
 
 // ---------------------------------------------------------------------------
 // Code-point-level implementations. These mirror RapidFuzz's fuzz module
@@ -178,64 +275,135 @@ private fun normDistance(dist: Int, lensum: Int, scoreCutoff: Double): Double {
     return if (score >= scoreCutoff) score else 0.0
 }
 
+/** What an unset `size_t best_dist` (SIZE_MAX) is as a double in the backend. */
+private const val SIZE_MAX_AS_DOUBLE = 18446744073709551615.0
+
 /**
- * Mirrors rapidfuzz-cpp's `fuzz_detail::partial_ratio_impl` (the C++ backend
- * is the parity target; its pure-Python fallback gates the cutoff slightly
- * differently). Assumes `0 < shorter.size <= longer.size`; [scoreCutoffIn] is
- * on the 0-100 scale.
+ * A statement-by-statement port of rapidfuzz-cpp's
+ * `fuzz_detail::partial_ratio_impl` (the C++ backend is the parity target;
+ * its pure-Python fallback gates the cutoff slightly differently). Assumes
+ * `0 < shorter.size <= longer.size`; [scoreCutoffIn] is on the 0-100 scale.
  *
  * Three window families, in the backend's order:
  *
  *  1. Full-length windows `longer[i until i + len1)` (only when `longer` is
- *     strictly longer). The backend keeps the minimum distance and gates the
- *     resulting score **on the 0-100 scale** (`score >= score_cutoff`).
+ *     strictly longer). The backend does not scan them all: it evaluates
+ *     the two ends of a range and bisects, skipping a range once the best it
+ *     could contain (adjacent windows differ by at most 2 in distance)
+ *     cannot beat the best found. The resulting score is gated **on the
+ *     0-100 scale** (`score >= score_cutoff`).
  *  2. Windows hanging off the start, `longer[0 until i)`.
  *  3. Windows hanging off the end, `longer[i until len2)`.
  *     Both are gated **on the 0-1 scale** (`norm_sim >= score_cutoff / 100`).
  *
  * The two scales disagree by one ulp for some scores, so which one applies is
- * observable when a cutoff sits exactly on (or one ulp off) the true score --
- * e.g. when a caller feeds a previous result back in as the cutoff.
+ * observable when a cutoff sits exactly on (or one ulp off) the true score.
+ * And the order windows are visited in decides which of several equally good
+ * windows is reported, which [Fuzz.partialRatioAlignment] exposes. Hence the
+ * literal port, bisection order included, rather than a simpler scan.
  *
- * Windows whose boundary character does not occur in `shorter` are skipped:
- * such a window never beats its neighbour (same LCS, no shorter), so the
- * result is unchanged.
+ * When [dest] is non-null it receives the reported window of `longer` as
+ * `[start, end)` in code points.
  */
 private fun partialRatioImpl(
     shorter: IntArray,
     longer: IntArray,
     scoreCutoffIn: Double,
-    // Match masks are built once and reused for every window scan; callers
+    // Match masks are built once and reused for every window; callers
     // scanning a collection can pass a prebuilt pattern for the query side.
     pattern: IndelPattern = IndelPattern(shorter),
+    dest: IntArray? = null,
 ): Double {
     val len1 = shorter.size
     val len2 = longer.size
+    if (dest != null) {
+        dest[0] = 0
+        dest[1] = len1
+    }
     if (len1 == 0) return 0.0
 
     var scoreCutoff = scoreCutoffIn
     var best = 0.0
 
-    // 1. Full-length windows. The backend prunes with a bisection search and
-    // a distance pre-filter (cutoff + 1e-5 slack); both only skip windows
-    // that could not pass the gate below, so a plain minimum is equivalent.
+    // 1. Full-length windows, by bisection.
     if (len2 > len1) {
         val maximum = 2 * len1
-        var bestDist = Int.MAX_VALUE
-        for (i in 0 until len2 - len1) {
-            if (longer[i + len1 - 1] !in pattern) continue
-            val dist = maximum - 2 * pattern.lcs(longer, i, i + len1)
-            if (dist < bestDist) {
-                bestDist = dist
-                if (dist == 0) return 100.0
+        // NormSim_to_NormDist(score_cutoff / 100): std::min(1.0, 1 - x + 1e-5).
+        val slack = 1.0 - scoreCutoff / 100.0 + 0.00001
+        val normCutoff = if (slack < 1.0) slack else 1.0
+        var cutoffDist = ceil(maximum * normCutoff).toInt()
+        var bestDist = -1 // unset; SIZE_MAX in the backend
+
+        val count = len2 - len1
+        val scores = IntArray(count) { -1 } // -1: window not evaluated yet
+        var windows = IntArray(8) // flattened (first, second) pairs
+        var newWindows = IntArray(8)
+        windows[0] = 0
+        windows[1] = count - 1
+        var windowCount = 1
+
+        while (windowCount > 0) {
+            var newCount = 0
+            for (w in 0 until windowCount) {
+                val first = windows[2 * w]
+                val second = windows[2 * w + 1]
+
+                if (scores[first] == -1) {
+                    val d = maximum - 2 * pattern.lcs(longer, first, first + len1)
+                    scores[first] = d
+                    if (d < cutoffDist) {
+                        cutoffDist = d
+                        bestDist = d
+                        if (dest != null) {
+                            dest[0] = first
+                            dest[1] = first + len1
+                        }
+                        if (d == 0) return 100.0
+                    }
+                }
+                if (scores[second] == -1) {
+                    val d = maximum - 2 * pattern.lcs(longer, second, second + len1)
+                    scores[second] = d
+                    if (d < cutoffDist) {
+                        cutoffDist = d
+                        bestDist = d
+                        if (dest != null) {
+                            dest[0] = second
+                            dest[1] = second + len1
+                        }
+                        if (d == 0) return 100.0
+                    }
+                }
+
+                val cellDiff = second - first
+                if (cellDiff == 1) continue
+
+                // The minimum distance possible strictly between the two ends.
+                val knownEdits = abs(scores[first] - scores[second])
+                // Half of the cells not needed for knownEdits can improve it.
+                val maxImprovement = (cellDiff - knownEdits / 2) / 2 * 2
+                val minScore = min(scores[first], scores[second]) - maxImprovement
+                if (minScore < cutoffDist) {
+                    val center = cellDiff / 2
+                    if (2 * newCount + 4 > newWindows.size) newWindows = newWindows.copyOf(newWindows.size * 2)
+                    newWindows[2 * newCount] = first
+                    newWindows[2 * newCount + 1] = first + center
+                    newWindows[2 * newCount + 2] = first + center
+                    newWindows[2 * newCount + 3] = second
+                    newCount += 2
+                }
             }
+            val swap = windows
+            windows = newWindows
+            newWindows = swap
+            windowCount = newCount
         }
-        if (bestDist != Int.MAX_VALUE) {
-            val score = (1.0 - bestDist.toDouble() / maximum) * 100.0
-            if (score >= scoreCutoff) {
-                scoreCutoff = score
-                best = score
-            }
+
+        var score = 1.0 - (if (bestDist >= 0) bestDist.toDouble() else SIZE_MAX_AS_DOUBLE) / maximum
+        score *= 100.0
+        if (score >= scoreCutoff) {
+            scoreCutoff = score
+            best = score
         }
     }
 
@@ -246,6 +414,10 @@ private fun partialRatioImpl(
         if (score > best) {
             best = score
             scoreCutoff = score
+            if (dest != null) {
+                dest[0] = 0
+                dest[1] = i
+            }
             if (score == 100.0) return 100.0
         }
     }
@@ -257,6 +429,10 @@ private fun partialRatioImpl(
         if (score > best) {
             best = score
             scoreCutoff = score
+            if (dest != null) {
+                dest[0] = i
+                dest[1] = len2
+            }
             if (score == 100.0) return 100.0
         }
     }
@@ -287,6 +463,39 @@ internal fun partialRatioCps(a: IntArray, b: IntArray, scoreCutoffIn: Double): D
     // No final `res < cutoff` check: like the backend, every score that got
     // here already passed the gate of the window that produced it.
     return res
+}
+
+/** Score and aligned windows, in code points. */
+internal class PartialAlignment(
+    val score: Double,
+    val srcStart: Int,
+    val srcEnd: Int,
+    val destStart: Int,
+    val destEnd: Int,
+)
+
+/** rapidfuzz-cpp `fuzz::partial_ratio_alignment`. */
+internal fun partialRatioAlignmentCps(a: IntArray, b: IntArray, scoreCutoffIn: Double): PartialAlignment {
+    val len1 = a.size
+    val len2 = b.size
+    if (len1 > len2) {
+        val r = partialRatioAlignmentCps(b, a, scoreCutoffIn)
+        return PartialAlignment(r.score, r.destStart, r.destEnd, r.srcStart, r.srcEnd)
+    }
+    if (scoreCutoffIn > 100.0) return PartialAlignment(0.0, 0, len1, 0, len1)
+    if (len1 == 0 || len2 == 0) return PartialAlignment(if (len1 == len2) 100.0 else 0.0, 0, len1, 0, len1)
+
+    var scoreCutoff = scoreCutoffIn
+    val dest = IntArray(2)
+    val score = partialRatioImpl(a, b, scoreCutoff, dest = dest)
+    if (score != 100.0 && len1 == len2) {
+        scoreCutoff = max(scoreCutoff, score)
+        val dest2 = IntArray(2)
+        val score2 = partialRatioImpl(b, a, scoreCutoff, dest = dest2)
+        // The roles were swapped for the second pass: swap them back.
+        if (score2 > score) return PartialAlignment(score2, dest2[0], dest2[1], 0, len2)
+    }
+    return PartialAlignment(score, 0, len1, dest[0], dest[1])
 }
 
 /**
@@ -333,6 +542,16 @@ internal fun splitTokens(cps: IntArray): List<List<Int>> {
             break
         }
     }
+    return splitTokens(cps, wide)
+}
+
+/**
+ * Tokens for kmatch's own scorers, which have no parity to keep: every
+ * separator counts, NEL and NBSP included, whatever else is in the string.
+ */
+internal fun splitTokensOnAnyWhitespace(cps: IntArray): List<List<Int>> = splitTokens(cps, wide = true)
+
+private fun splitTokens(cps: IntArray, wide: Boolean): List<List<Int>> {
     val tokens = ArrayList<List<Int>>()
     var current: ArrayList<Int>? = null
     for (cp in cps) {
@@ -382,6 +601,23 @@ private fun joinedLength(tokens: Collection<List<Int>>): Int {
     return size
 }
 
+/**
+ * Everything the scorers derive from ONE side of a comparison, computed once:
+ * its code points, tokens, sorted-and-joined form, and the match masks for
+ * both forms. Extraction builds one for the query and reuses it for every
+ * choice, so nothing about the query is recomputed per choice.
+ *
+ * Holds [IndelPattern]s, which reuse a scratch buffer: not thread-safe, and
+ * meant to live for one scan.
+ */
+internal class PreparedQuery(val cps: IntArray) {
+    val pattern: IndelPattern by lazy(LazyThreadSafetyMode.NONE) { IndelPattern(cps) }
+    val tokens: List<List<Int>> by lazy(LazyThreadSafetyMode.NONE) { splitTokens(cps) }
+    val tokenSet: Set<List<Int>> by lazy(LazyThreadSafetyMode.NONE) { tokens.toSet() }
+    val sorted: IntArray by lazy(LazyThreadSafetyMode.NONE) { sortJoin(tokens) }
+    val sortedPattern: IndelPattern by lazy(LazyThreadSafetyMode.NONE) { IndelPattern(sorted) }
+}
+
 // --- token scorers ---------------------------------------------------------
 
 internal fun tokenSortRatioCps(a: IntArray, b: IntArray, scoreCutoff: Double): Double =
@@ -392,9 +628,15 @@ internal fun tokenSetRatioCps(a: IntArray, b: IntArray, scoreCutoff: Double): Do
     // a cutoff above 100 can never be met, and the early returns below
     // would otherwise bypass it.
     if (scoreCutoff > 100.0) return 0.0
-    val tokensA = splitTokens(a).toSet()
-    val tokensB = splitTokens(b).toSet()
+    return tokenSetRatioTokens(splitTokens(a).toSet(), splitTokens(b).toSet(), scoreCutoff)
+}
 
+/** [tokenSetRatioCps] on already-split token sets. Assumes cutoff <= 100. */
+internal fun tokenSetRatioTokens(
+    tokensA: Set<List<Int>>,
+    tokensB: Set<List<Int>>,
+    scoreCutoff: Double,
+): Double {
     // FuzzyWuzzy compatibility: empty token sets score 0.
     if (tokensA.isEmpty() || tokensB.isEmpty()) return 0.0
 
@@ -445,9 +687,15 @@ internal fun partialTokenSetRatioCps(a: IntArray, b: IntArray, scoreCutoff: Doub
     // a cutoff above 100 can never be met, and the early returns below
     // would otherwise bypass it.
     if (scoreCutoff > 100.0) return 0.0
-    val tokensA = splitTokens(a).toSet()
-    val tokensB = splitTokens(b).toSet()
+    return partialTokenSetRatioTokens(splitTokens(a).toSet(), splitTokens(b).toSet(), scoreCutoff)
+}
 
+/** [partialTokenSetRatioCps] on already-split token sets. Assumes cutoff <= 100. */
+internal fun partialTokenSetRatioTokens(
+    tokensA: Set<List<Int>>,
+    tokensB: Set<List<Int>>,
+    scoreCutoff: Double,
+): Double {
     // FuzzyWuzzy compatibility: empty token sets score 0.
     if (tokensA.isEmpty() || tokensB.isEmpty()) return 0.0
 
@@ -513,4 +761,123 @@ internal fun weightedRatioCps(a: IntArray, b: IntArray, scoreCutoffIn: Double): 
 
     scoreCutoff = max(scoreCutoff, endRatio) / UNBASE_SCALE
     return max(endRatio, partialTokenRatioCps(a, b, scoreCutoff) * UNBASE_SCALE * PARTIAL_SCALE)
+}
+
+// --- the same scorers with one side prepared -------------------------------
+//
+// Each function below is the function of the same name above with `a`
+// replaced by a PreparedQuery: the same statements in the same order, with
+// the query-side tokens, joined forms and match masks taken from the prepared
+// object instead of being recomputed. Results are identical by construction,
+// and the differential fuzzer checks them through extraction.
+
+internal fun ratioPrepared(q: PreparedQuery, b: IntArray, scoreCutoff: Double): Double =
+    indelNormalizedSimilarity(q.pattern, b, 0, b.size, scoreCutoff / 100.0) * 100.0
+
+internal fun tokenSortRatioPrepared(q: PreparedQuery, tokensSplitB: List<List<Int>>, scoreCutoff: Double): Double {
+    val sortedB = sortJoin(tokensSplitB)
+    return indelNormalizedSimilarity(q.sortedPattern, sortedB, 0, sortedB.size, scoreCutoff / 100.0) * 100.0
+}
+
+internal fun tokenSetRatioPrepared(q: PreparedQuery, b: IntArray, scoreCutoff: Double): Double {
+    if (scoreCutoff > 100.0) return 0.0
+    return tokenSetRatioTokens(q.tokenSet, splitTokens(b).toSet(), scoreCutoff)
+}
+
+internal fun tokenRatioPrepared(q: PreparedQuery, b: IntArray, scoreCutoff: Double): Double {
+    val tokensSplitB = splitTokens(b)
+    val set = if (scoreCutoff > 100.0) 0.0 else tokenSetRatioTokens(q.tokenSet, tokensSplitB.toSet(), scoreCutoff)
+    return max(set, tokenSortRatioPrepared(q, tokensSplitB, scoreCutoff))
+}
+
+internal fun partialTokenSetRatioPrepared(q: PreparedQuery, b: IntArray, scoreCutoff: Double): Double {
+    if (scoreCutoff > 100.0) return 0.0
+    return partialTokenSetRatioTokens(q.tokenSet, splitTokens(b).toSet(), scoreCutoff)
+}
+
+internal fun partialTokenRatioPrepared(q: PreparedQuery, b: IntArray, scoreCutoffIn: Double): Double {
+    if (scoreCutoffIn > 100.0) return 0.0
+    var scoreCutoff = scoreCutoffIn
+    val tokensSplitB = splitTokens(b)
+    val tokensB = tokensSplitB.toSet()
+
+    // Exit early when there is a common word in both sequences.
+    if ((q.tokenSet intersect tokensB).isNotEmpty()) return 100.0
+
+    val diffAb = q.tokenSet subtract tokensB
+    val diffBa = tokensB subtract q.tokenSet
+
+    val result = partialRatioCpsCached(q.sortedPattern, q.sorted, sortJoin(tokensSplitB), scoreCutoff)
+
+    // Do not calculate the same partial_ratio twice.
+    if (q.tokens.size == diffAb.size && tokensSplitB.size == diffBa.size) {
+        return result
+    }
+
+    scoreCutoff = max(scoreCutoff, result)
+    return max(result, partialRatioCps(sortJoin(diffAb), sortJoin(diffBa), scoreCutoff))
+}
+
+internal fun weightedRatioPrepared(q: PreparedQuery, b: IntArray, scoreCutoffIn: Double): Double {
+    if (scoreCutoffIn > 100.0) return 0.0
+    val UNBASE_SCALE = 0.95
+
+    // FuzzyWuzzy compatibility: empty strings score 0.
+    if (q.cps.isEmpty() || b.isEmpty()) return 0.0
+
+    var scoreCutoff = scoreCutoffIn
+    val len1 = q.cps.size
+    val len2 = b.size
+    val lenRatio = if (len1 > len2) len1.toDouble() / len2 else len2.toDouble() / len1
+
+    var endRatio = ratioPrepared(q, b, scoreCutoff)
+
+    if (lenRatio < 1.5) {
+        scoreCutoff = max(scoreCutoff, endRatio) / UNBASE_SCALE
+        return max(endRatio, tokenRatioPrepared(q, b, scoreCutoff) * UNBASE_SCALE)
+    }
+
+    val PARTIAL_SCALE = if (lenRatio <= 8.0) 0.9 else 0.6
+    scoreCutoff = max(scoreCutoff, endRatio) / PARTIAL_SCALE
+    endRatio = max(endRatio, partialRatioCpsCached(q.pattern, q.cps, b, scoreCutoff) * PARTIAL_SCALE)
+
+    scoreCutoff = max(scoreCutoff, endRatio) / UNBASE_SCALE
+    return max(endRatio, partialTokenRatioPrepared(q, b, scoreCutoff) * UNBASE_SCALE * PARTIAL_SCALE)
+}
+
+// --- kmatch's own scorers (not RapidFuzz) ----------------------------------
+
+/** See [Fuzz.tokenPrefixRatio]. [q] is the query side. */
+internal fun tokenPrefixRatioCps(q: IntArray, c: IntArray, scoreCutoff: Double): Double {
+    if (scoreCutoff > 100.0) return 0.0
+    val queryTokens = splitTokensOnAnyWhitespace(q)
+    val choiceTokens = splitTokensOnAnyWhitespace(c)
+    if (queryTokens.isEmpty() || choiceTokens.isEmpty()) return 0.0
+
+    val choice = Array(choiceTokens.size) { choiceTokens[it].toIntArray() }
+    var weighted = 0.0
+    var totalLength = 0
+    for (token in queryTokens) {
+        val qt = token.toIntArray()
+        val pattern = IndelPattern(qt)
+        var bestForToken = 0.0
+        for (ct in choice) {
+            // The query word against the equally long beginning of this word.
+            val prefix = min(ct.size, qt.size)
+            val score = indelNormalizedSimilarity(pattern, ct, 0, prefix) * 100.0
+            if (score > bestForToken) {
+                bestForToken = score
+                if (score == 100.0) break
+            }
+        }
+        // One query word (the usual case while typing): its score, exactly,
+        // without a multiply-and-divide round trip.
+        if (queryTokens.size == 1) {
+            return if (bestForToken >= scoreCutoff) bestForToken else 0.0
+        }
+        weighted += bestForToken * qt.size
+        totalLength += qt.size
+    }
+    val score = weighted / totalLength
+    return if (score >= scoreCutoff) score else 0.0
 }

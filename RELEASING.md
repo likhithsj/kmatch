@@ -1,6 +1,6 @@
 # Releasing kmatch
 
-The one-time setup below is **done** (three releases have gone out through
+The one-time setup below is **done** (four releases have gone out through
 it) and is kept as a reference for rotating a token or key, or for setting
 the pipeline up in a fork. A release itself is the short [Per
 release](#per-release) section at the end.

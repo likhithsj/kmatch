@@ -24,7 +24,40 @@ public object Scorers {
     public val PartialTokenRatio: Scorer = Scorer { a, b, c -> Fuzz.partialTokenRatio(a, b, scoreCutoff = c) }
     public val WeightedRatio: Scorer = Scorer { a, b, c -> Fuzz.weightedRatio(a, b, scoreCutoff = c) }
     public val QuickRatio: Scorer = Scorer { a, b, c -> Fuzz.quickRatio(a, b, scoreCutoff = c) }
+
+    /**
+     * [Fuzz.tokenPrefixRatio] as a scorer: the query's words against the
+     * beginnings of the choice's words, for search-as-you-type. The query is
+     * the first argument, as in every `extract*` call. kmatch's own scorer,
+     * not part of RapidFuzz; experimental.
+     */
+    @ExperimentalKmatchApi
+    public val TokenPrefixRatio: Scorer = Scorer { a, b, c -> Fuzz.tokenPrefixRatio(a, b, scoreCutoff = c) }
 }
+
+/**
+ * This scorer with an exactly inclusive cutoff: a result is kept if and only
+ * if `score >= scoreCutoff`, compared as plain doubles.
+ *
+ * The scorers themselves follow RapidFuzz at the boundary, where
+ * floating-point rounding decides: `Fuzz.ratio("aaaaa", "aaaaayy")` is
+ * 83.33333333333334, yet with that very value as the cutoff both RapidFuzz and
+ * kmatch return 0.0. That is the right default for parity, and the wrong
+ * behaviour for "everything at least as good as this one". Wrap the scorer to
+ * get the latter:
+ *
+ * ```kotlin
+ * val best = extractOne(query, choices)!!
+ * extractAll(query, choices, scorer = Scorers.WeightedRatio.inclusive(), scoreCutoff = best.score)
+ * // always contains `best`
+ * ```
+ *
+ * Scores are unchanged; only which results survive the cutoff differs, and
+ * only when a score is within a hair of it. Extraction keeps its fast path
+ * for wrapped built-in scorers. This is kmatch's own addition: with it, the
+ * cutoff boundary no longer mirrors RapidFuzz.
+ */
+public fun Scorer.inclusive(): Scorer = if (this is InclusiveScorer) this else InclusiveScorer(this)
 
 /**
  * A single extraction result: the original (unprocessed) [choice], its
@@ -72,8 +105,7 @@ public fun <T> extractOne(
     val processedQuery = if (processor != null) processor(query) else query
     val cutoff = scoreCutoff ?: 0.0
     // For built-in scorers, prepare the query once for the whole scan (code
-    // points always; match masks too where the scorer is a single comparison
-    // against the query). Custom scorers see the string-based path.
+    // points, tokens and match masks). Custom scorers see the string path.
     val prepared = prepareScorer(scorer, processedQuery.toCodePoints())
     var best: ExtractedItem<T>? = null
     var currentCutoff = scoreCutoff
@@ -141,8 +173,7 @@ public fun <T> extractAll(
     val processedQuery = if (processor != null) processor(query) else query
     val cutoff = scoreCutoff ?: 0.0
     // For built-in scorers, prepare the query once for the whole scan (code
-    // points always; match masks too where the scorer is a single comparison
-    // against the query). Custom scorers see the string-based path.
+    // points, tokens and match masks). Custom scorers see the string path.
     val prepared = prepareScorer(scorer, processedQuery.toCodePoints())
     val results = ArrayList<ExtractedItem<T>>()
     for ((index, item) in choices.withIndex()) {
@@ -263,14 +294,21 @@ public fun <T> extractAll(
     val prepared = prepareScorer(scorer, processedQuery.toCodePoints())
     val results = ArrayList<ExtractedItem<T>>()
     for ((index, item) in choices.withIndex()) {
-        var bestScore = -1.0
+        // The best field's score. Starts from the first field's score, never
+        // from a made-up value: a scorer that misbehaves (NaN, negative) then
+        // yields that value and is filtered like in the single-key overload.
+        // A NaN is replaced by any later field's score, so one bad field
+        // cannot hide a good one.
+        var bestScore = Double.NaN
+        var first = true
         for (selector in keySelectors) {
             val key = selector(item)
             val processedChoice = if (processor != null) processor(key) else key
             val score =
                 if (prepared != null) prepared.score(processedChoice.toCodePoints(), scoreCutoff ?: 0.0)
                 else scorer.score(processedQuery, processedChoice, scoreCutoff)
-            if (score > bestScore) {
+            if (first || bestScore.isNaN() || score > bestScore) {
+                first = false
                 bestScore = score
                 if (score == 100.0) break
             }

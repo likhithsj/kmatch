@@ -2,7 +2,8 @@
 """Generates GoldenVectors.kt from a pinned RapidFuzz version.
 
 Every (s1, s2) pair is scored by every Layer-1 scorer, both without a
-processor and with utils.default_process, and the exact float64 results are
+processor and with utils.default_process, and the exact float64 results
+(plus, for partial_ratio_alignment, the matched positions) are
 emitted as a Kotlin source file in commonTest. Generating source rather than a
 JSON resource sidesteps resource-loading differences across Native targets.
 The file is committed; CI regenerates it and fails on drift.
@@ -296,6 +297,38 @@ def main() -> None:
                     )
                     boundary_count += 1
 
+    # partial_ratio_alignment: where the match was found, not just its score.
+    # RapidFuzz reports positions in code points; kmatch reports them as
+    # String indices, so they are converted to UTF-16 units here.
+    def utf16(text: str, index: int) -> int:
+        return len(text[:index].encode("utf-16-le")) // 2
+
+    alignment_cases: list[str] = []
+
+    def add_alignment(s1: str, s2: str, processed: bool, cutoff: float | None) -> None:
+        processor = utils.default_process if processed else None
+        a, b = (processor(s1), processor(s2)) if processor else (s1, s2)
+        r = fuzz.partial_ratio_alignment(s1, s2, processor=processor, score_cutoff=cutoff)
+        expected = (
+            "null"
+            if r is None
+            else f"ScoreAlignment({r.score!r}, {utf16(a, r.src_start)}, {utf16(a, r.src_end)}, "
+            f"{utf16(b, r.dest_start)}, {utf16(b, r.dest_end)})"
+        )
+        alignment_cases.append(
+            f'AlignmentCase("{kt_escape(s1)}", "{kt_escape(s2)}", {str(processed).lower()}, '
+            f'{"null" if cutoff is None else repr(cutoff)}, {expected})'
+        )
+
+    for s1, s2 in PAIRS:
+        for processed in (False, True):
+            add_alignment(s1, s2, processed, None)
+    for s1, s2 in BOUNDARY_PAIRS:
+        for processed in (False, True):
+            base = fuzz.partial_ratio(s1, s2, processor=utils.default_process if processed else None)
+            for cutoff in (base, math.nextafter(base, math.inf)):
+                add_alignment(s1, s2, processed, cutoff)
+
     process_cases = [
         f'ProcessCase("{kt_escape(s)}", "{kt_escape(utils.default_process(s))}")'
         for s in PROCESS_INPUTS
@@ -322,6 +355,16 @@ def main() -> None:
         )
         cutoff_add_alls.append(f"    addAll(cutoffCases{n}())")
 
+    alignment_chunk_fns = []
+    alignment_add_alls = []
+    for i in range(0, len(alignment_cases), chunk):
+        n = i // chunk
+        body = ",\n    ".join(alignment_cases[i : i + chunk])
+        alignment_chunk_fns.append(
+            f"private fun alignmentCases{n}(): List<AlignmentCase> = listOf(\n    {body},\n)\n"
+        )
+        alignment_add_alls.append(f"    addAll(alignmentCases{n}())")
+
     process_body = ",\n    ".join(process_cases)
 
     OUT.write_text(
@@ -330,7 +373,8 @@ def main() -> None:
 // Produced by tools/generate_vectors.py against rapidfuzz=={PIN}.
 // {len(cases)} scorer cases over {len(PAIRS)} string pairs,
 // {len(cutoff_cases)} score_cutoff cases ({len(cutoff_cases) - boundary_count} fixed-cutoff over {len(CUTOFF_PAIRS)} pairs,
-// {boundary_count} exact-score/one-ulp boundary over {len(BOUNDARY_PAIRS)} pairs), plus
+// {boundary_count} exact-score/one-ulp boundary over {len(BOUNDARY_PAIRS)} pairs),
+// {len(alignment_cases)} partial_ratio_alignment cases, plus
 // {len(process_cases)} defaultProcess cases. CI regenerates this file and
 // fails on drift.
 package io.github.likhithsj.kmatch
@@ -352,6 +396,15 @@ internal class CutoffCase(
     val expected: Double,
 )
 
+/** [expected] is null where RapidFuzz returns None (score below the cutoff). */
+internal class AlignmentCase(
+    val s1: String,
+    val s2: String,
+    val processed: Boolean,
+    val cutoff: Double?,
+    val expected: ScoreAlignment?,
+)
+
 internal class ProcessCase(val input: String, val expected: String)
 
 {"".join(chunk_fns)}
@@ -364,12 +417,20 @@ internal val CUTOFF_CASES: List<CutoffCase> = buildList {{
 {chr(10).join(cutoff_add_alls)}
 }}
 
+{"".join(alignment_chunk_fns)}
+internal val ALIGNMENT_CASES: List<AlignmentCase> = buildList {{
+{chr(10).join(alignment_add_alls)}
+}}
+
 internal val PROCESS_CASES: List<ProcessCase> = listOf(
     {process_body},
 )
 """
     )
-    print(f"wrote {OUT} ({len(cases)} cases, {len(cutoff_cases)} cutoff cases, {len(process_cases)} process cases)")
+    print(
+        f"wrote {OUT} ({len(cases)} cases, {len(cutoff_cases)} cutoff cases, "
+        f"{len(alignment_cases)} alignment cases, {len(process_cases)} process cases)"
+    )
 
 
 if __name__ == "__main__":

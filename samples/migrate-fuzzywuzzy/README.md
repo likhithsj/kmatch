@@ -35,7 +35,7 @@ beyond the bug fix:
 | | fuzzywuzzy 1.4.0 | kmatch |
 |---|---|---|
 | Result carries your object | via `BoundExtractedResult.getReferent()` (typed overload, often unused) | always: `ExtractedItem<T>.item` |
-| Score parity | its own port of old fuzzywuzzy behavior | bit-exact with RapidFuzz, 4,380 golden vectors per commit |
+| Score parity | its own port of old fuzzywuzzy behavior | bit-exact with RapidFuzz, 4,608 golden vectors per commit |
 | Unicode | UTF-16 chars (emoji counts as 2) | code points |
 | Text cleanup | fixed | `processor` hook → accent folding ("jalapeno" finds "Jalapeño") |
 | Cutoff | filter after scoring | pushed into the scorer (early exits, query prepared once per scan) |

@@ -4,7 +4,7 @@ A room-by-room tour. Paths are relative to the repo root.
 
 ## The library itself — `src/commonMain/kotlin/io/github/likhithsj/kmatch/`
 
-Eleven files. "Common" means this exact code compiles for JVM, iOS, JS, Wasm,
+Twelve files. "Common" means this exact code compiles for JVM, iOS, JS, Wasm,
 Windows, Linux — everything. There is deliberately zero platform-specific
 code.
 
@@ -14,13 +14,14 @@ code.
 | `Indel.kt` | 1 | **The engine.** `IndelPattern` (the bulb masks), the single-Long and blocked LCS loops, distance/similarity + cutoff early-exits. |
 | `UnicodeTables.kt` | 1½ | Generated lookup tables: which characters are letters/digits/whitespace, and lowercase mappings — probed from RapidFuzz itself. Don't edit by hand; regenerate with the tool. |
 | `Process.kt` | 2 | `defaultProcess` — lowercase, de-punctuate, trim. The standard pre-cleaning. |
-| `Fold.kt` | 2 | `stripAccents` / `searchFold` — the opt-in accent fold ("jalapeno" finds "Jalapeño"). kmatch's own feature, outside RapidFuzz parity. |
+| `Fold.kt` | 2 | `stripAccents` / `searchFold` / `searchFoldCompact` — the opt-in accent fold ("jalapeno" finds "Jalapeño"). kmatch's own feature, outside RapidFuzz parity. |
 | `FoldTables.kt` | 1½ | Generated NFKD fold table behind `stripAccents`. Regenerate with `tools/generate_fold_tables.py`. |
-| `Fuzz.kt` | 2 | All ten public scorers (`ratio` … `weightedRatio`) and their internal `...Cps` implementations that mirror RapidFuzz step for step. The biggest hand-written file; organized top (public wrappers) to bottom (internals). |
-| `CachedScorer.kt` | 2½ | `prepareScorer` — the "prepare the query once, reuse across a scan" machinery that extraction uses behind the scenes (query masks are reused for the single-comparison scorers; see file 04). |
+| `Fuzz.kt` | 2 | All ten public scorers (`ratio` … `weightedRatio`), `partialRatioAlignment`, and their internal `...Cps` implementations that mirror RapidFuzz step for step, plus the `...Prepared` variants that reuse a `PreparedQuery`. Also kmatch's own experimental `tokenPrefixRatio`. The biggest hand-written file; organized top (public wrappers) to bottom (internals). |
+| `CachedScorer.kt` | 2½ | `prepareScorer` — the "prepare the query once, reuse across a scan" machinery that extraction uses behind the scenes, for all ten presets (see file 04). Also `Scorer.inclusive()`, the exactly-inclusive cutoff wrapper. |
 | `Extract.kt` | 3 | The search API: `extractOne/Top/Sorted/All` (string, generic-`T`, and multi-field `keySelectors` flavors), the `Scorer` interface, `Scorers` presets, result types. |
 | `Dedupe.kt` | 3 | `dedupe` — collapse near-duplicate entries, keeping one representative per group. |
-| `Align.kt` | 3 | `matchingBlocks` / `matchingRanges` — recover *which characters* matched, for highlighting in UIs. Uses a divide-and-conquer method (Hirschberg) so long strings don't eat memory. |
+| `Fields.kt` | 3 | `prepareChoices` / `PreparedChoices` — a collection processed once and searched many times — and `Field` / `FieldMatch` for weighted multi-field ranking. |
+| `Align.kt` | 3 | `matchingBlocks` / `matchingRanges` — recover *which characters* matched, for highlighting in UIs. Uses a divide-and-conquer method (Hirschberg) so long strings don't eat memory. The `Folding` overload matches on folded text and maps the result back to positions in the original string. |
 
 **Jump straight to the landmark of each file:**
 [`toCodePoints` — CodePoints.kt:10](https://github.com/likhithsj/kmatch/blob/f08b4be/src/commonMain/kotlin/io/github/likhithsj/kmatch/CodePoints.kt#L10) ·
@@ -40,11 +41,11 @@ code.
 
 | File | What it proves |
 |---|---|
-| `GoldenVectors.kt` | **Generated, 4,380 cases.** Inputs + the exact score real RapidFuzz produced. The parity contract, executable. |
-| `GoldenVectorTest.kt` | Runs all vectors, demands bit-exact equality — scores AND cutoff behavior. |
+| `GoldenVectors.kt` | **Generated, 4,608 cases.** Inputs + the exact score (and, for `partialRatioAlignment`, the positions) real RapidFuzz produced. The parity contract, executable. |
+| `GoldenVectorTest.kt` | Runs all vectors, demands bit-exact equality — scores, cutoff behavior AND alignment positions. |
 | `BitParallelTest.kt` | Bulb method ≡ textbook grid on thousands of random inputs (the slow grid lives in `TestReference.kt` as ground truth). |
 | `CachedScorerTest.kt` | The mask-reusing fast path returns exactly what the plain path returns. |
-| `ExtractTest.kt`, `GenericExtractTest.kt`, `MultiKeyExtractTest.kt`, `DedupeTest.kt`, `AlignTest.kt`, `FoldTest.kt`, `FuzzTest.kt` | Behavior of each floor-3 feature, including the edge cases that once were bugs (empty keys, astral-plane tie-breaks…). |
+| `ExtractTest.kt`, `GenericExtractTest.kt`, `MultiKeyExtractTest.kt`, `FieldsTest.kt`, `InclusiveCutoffTest.kt`, `DedupeTest.kt`, `AlignTest.kt`, `FoldedRangesTest.kt`, `PartialRatioAlignmentTest.kt`, `TokenPrefixRatioTest.kt`, `FoldTest.kt`, `FuzzTest.kt` | Behavior of each floor-3 feature, including the edge cases that once were bugs (empty keys, astral-plane tie-breaks…). |
 | `ReadmeSnippetsTest.kt` | Every README snippet that states a result, compiled and asserted, so the README cannot drift from the code. |
 | `src/jvmTest/.../BenchmarkTest.kt` | The speed numbers, reproducible: set `KMATCH_BENCH=1`. Includes head-to-head vs two other libraries. |
 
@@ -52,10 +53,10 @@ code.
 
 | File | Run when |
 |---|---|
-| `generate_vectors.py` | RapidFuzz is pinned at 3.14.5; this re-asks it all 4,380 questions and rewrites `GoldenVectors.kt`. CI runs it on every push and fails if the committed file differs ("drift check"). |
+| `generate_vectors.py` | RapidFuzz is pinned at 3.14.5; this re-asks it all 4,608 questions and rewrites `GoldenVectors.kt`. CI runs it on every push and fails if the committed file differs ("drift check"). |
 | `generate_unicode_tables.py` | Same idea for `UnicodeTables.kt`: probes the backend one code point at a time, in a narrow and a wide string, because its tokenizer treats NBSP/NEL differently in each. |
-| `differential-fuzz/` | Random inputs → RapidFuzz and kmatch → bit-exact comparison. Run it after touching anything in `Fuzz.kt` or `Indel.kt`; it finds what fixed vectors don't. |
-| `generate_fold_tables.py` | Generates `FoldTables.kt` (the `stripAccents` fold). Pinned to Python 3.12's Unicode tables; not part of the CI drift check because it has no RapidFuzz reference — rerun it only when the fold rules change. |
+| `differential-fuzz/` | Random inputs → RapidFuzz and kmatch → bit-exact comparison. Run it after touching anything under `src/commonMain`; it finds what fixed vectors don't. It also checks kmatch's own features (weighted fields, inclusive cutoffs, the fold) against references written from their definitions. |
+| `generate_fold_tables.py` | Generates `FoldTables.kt` (the `stripAccents` fold). Pinned to Python 3.12's Unicode tables; not part of the CI drift check because it has no RapidFuzz reference — rerun it only when the fold rules change. The differential fuzzer compares the compiled table with this generator for every code point. |
 
 ## The demo — `demo/`
 

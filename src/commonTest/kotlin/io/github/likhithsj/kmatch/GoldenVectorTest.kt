@@ -61,6 +61,30 @@ class GoldenVectorTest {
     }
 
     @Test
+    fun partialRatioAlignmentMatchesRapidFuzzExactly() {
+        val failures = StringBuilder()
+        var failed = 0
+        for (case in ALIGNMENT_CASES) {
+            val processor: ((String) -> String)? = if (case.processed) ::defaultProcess else null
+            val actual = Fuzz.partialRatioAlignment(case.s1, case.s2, processor, case.cutoff)
+            if (actual != case.expected) {
+                failed++
+                if (failed <= 25) {
+                    failures
+                        .append(if (case.processed) "process " else "")
+                        .append("(\"").append(case.s1).append("\", \"").append(case.s2)
+                        .append("\", cutoff=").append(case.cutoff)
+                        .append("): expected ").append(case.expected)
+                        .append(", got ").append(actual).append('\n')
+                }
+            }
+        }
+        if (failed > 0) {
+            fail("$failed of ${ALIGNMENT_CASES.size} alignment cases failed:\n$failures")
+        }
+    }
+
+    @Test
     fun defaultProcessMatchesRapidFuzzExactly() {
         for (case in PROCESS_CASES) {
             assertEquals(

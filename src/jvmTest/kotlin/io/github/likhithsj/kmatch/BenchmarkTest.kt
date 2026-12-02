@@ -104,6 +104,25 @@ class BenchmarkTest {
         bench("extractOne 20k  reuse+cutoff", rounds = 7) {
             extractOne(query, choices, Scorers.Ratio, scoreCutoff = 80.0)!!.index.toLong()
         }
+        // The same scans through prepareChoices: the choices are converted to
+        // code points (and tokenized, on first use) once, not once per query.
+        val prepared = prepareChoices(choices)
+        bench("prepared   20k  Ratio       ", rounds = 7) {
+            prepared.extractOne(query, Scorers.Ratio)!!.index.toLong()
+        }
+        bench("extractOne 20k  WRatio      ", rounds = 7) {
+            extractOne(query, choices)!!.index.toLong()
+        }
+        bench("prepared   20k  WRatio      ", rounds = 7) {
+            prepared.extractOne(query)!!.index.toLong()
+        }
+        bench("extractOne 20k  WRatio+proc ", rounds = 7) {
+            extractOne(query, choices, processor = ::defaultProcess)!!.index.toLong()
+        }
+        val preparedProcessed = prepareChoices(choices, processor = ::defaultProcess)
+        bench("prepared   20k  WRatio+proc ", rounds = 7) {
+            preparedProcessed.extractOne(query)!!.index.toLong()
+        }
     }
 
     @Test

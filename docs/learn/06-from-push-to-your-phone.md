@@ -16,7 +16,7 @@ your push
    │                    iOS simulator
    └── Ubuntu machine:  the drift check — reruns tools/generate_vectors.py
                         against real RapidFuzz and fails if your change made
-                        any of the 4,380 answers differ
+                        any of the 4,608 answers differ
 ```
 
 Green checkmarks = your change provably didn't break the promise. Red =
@@ -61,7 +61,7 @@ A developer anywhere writes one line:
 
 ```kotlin
 dependencies {
-    implementation("io.github.likhithsj:kmatch:1.0.1")
+    implementation("io.github.likhithsj:kmatch:1.1.0")
 }
 ```
 
@@ -81,7 +81,7 @@ exact bytes Act 2 published.
 
 Three ongoing mechanisms keep the story honest after shipping:
 
-- **The drift check** runs on every future push — the 4,380-answer contract
+- **The drift check** runs on every future push — the 4,608-answer contract
   with RapidFuzz can't erode quietly.
 - **The consumer matrix** (`verify-consumers.yml`, run by hand or whenever
   the consumer samples change) installs the *published* artifact exactly

@@ -36,23 +36,28 @@ consumer projects: [`samples/consumer-check`](samples/consumer-check),
 ([CI workflow](https://github.com/likhithsj/kmatch/actions/workflows/ci.yml),
 every push to `main` and every pull request):
 
-- **4,380 golden vectors** — every scorer × inputs spanning ASCII, accented
+- **4,608 golden vectors** — every scorer × inputs spanning ASCII, accented
   Latin, astral-plane emoji, CJK/Cyrillic/RTL scripts, >64-code-point
-  strings, width-dependent token separators, and `scoreCutoff` cases down to
-  cutoffs exactly on the score — asserted for exact float64 equality with
+  strings, width-dependent token separators, `scoreCutoff` cases down to
+  cutoffs exactly on the score, and the positions reported by
+  `partialRatioAlignment` — asserted for exact float64 equality with
   pinned RapidFuzz 3.14.5, regenerated in CI to catch drift.
 - **Differential fuzzing** ([tools/differential-fuzz](tools/differential-fuzz/),
   run by hand, not in CI): random inputs through RapidFuzz and kmatch,
-  compared bit for bit. The current sources are clean over 1,012,086
-  comparisons (seeds 1 and 777).
+  compared bit for bit. The 1.1.0 sources are clean over 2,216,806
+  comparisons (four seeds). Besides the scorers this covers
+  `partialRatioAlignment` and prepared choices against RapidFuzz, and
+  kmatch's own additions (weighted fields, inclusive cutoffs,
+  `tokenPrefixRatio`, the accent fold over every code point) against
+  references written from their definitions.
 - **JVM bytecode floor**: every class in the published jar is class-file
   version 52 (Java 8) — verified by decompiling the artifact downloaded from
   Central.
 - **Signed release pipeline**: artifacts are GPG-signed and published by the
   [release workflow](https://github.com/likhithsj/kmatch/actions/workflows/release.yml);
   Maven Central releases are immutable.
-- **Benchmarks** (harness in-repo, reproducible): ~8× faster `ratio` and
-  ~12× faster `extractOne` than me.xdrop/fuzzywuzzy, ~22× faster `ratio`
+- **Benchmarks** (harness in-repo, reproducible): ~7× faster `ratio` and
+  ~21× faster `extractOne` than me.xdrop/fuzzywuzzy, ~23× faster `ratio`
   than kt-fuzzy. See the README's Performance section.
 
 **Known parity gaps in the published 1.0.0**
@@ -72,7 +77,10 @@ found two places where 1.0.0 does not match RapidFuzz. Both are **fixed in
   (U+00A0) or NEL (U+0085) when the string contains a character above
   U+00FF; RapidFuzz does.
 
-Reproduce them: `KMATCH_VERSION=1.0.0 tools/differential-fuzz/run.sh`.
+Reproduce them from the `v1.0.1` tag of this repository:
+`git checkout v1.0.1 && KMATCH_VERSION=1.0.0 tools/differential-fuzz/run.sh`.
+(The fuzzer on `main` also exercises API added in 1.1.0, so it only builds
+against 1.1.0 and later.)
 
 **Honest limits**
 
@@ -94,9 +102,12 @@ Reproduce them: `KMATCH_VERSION=1.0.0 tools/differential-fuzz/run.sh`.
   "did you mean"), efficient into the tens of thousands of candidates per
   query. It is not an indexed full-text search engine and does not do
   semantic similarity or cross-script transliteration.
-- The API surface is frozen as of 1.0.0. Scoring behavior is the RapidFuzz
-  parity contract: it changes only to close a gap with RapidFuzz, as the two
-  fixes above do.
+- The API surface is frozen as of 1.0.0: later releases only add to it
+  (1.1.0 does), and one addition, `tokenPrefixRatio`, is marked experimental
+  and may still change. Scoring behavior is the RapidFuzz parity contract:
+  it changes only to close a gap with RapidFuzz, as the two fixes above do.
+- The consumer matrix above was last run against 1.0.0. It is re-run against
+  each release after it reaches Maven Central.
 
 **Reproduce any of this**
 
@@ -113,11 +124,11 @@ this document's word for it:
 ```bash
 git clone https://github.com/likhithsj/kmatch && cd kmatch
 pip install rapidfuzz==3.14.5         # the pinned reference implementation
-python3 tools/generate_vectors.py     # re-asks real RapidFuzz all 4,380 questions
+python3 tools/generate_vectors.py     # re-asks real RapidFuzz all 4,608 questions
 python3 tools/generate_unicode_tables.py
 git diff --exit-code                  # empty diff = committed expectations ARE RapidFuzz's answers
 ./gradlew jvmTest                     # kmatch reproduces every one of them, exactly
-tools/differential-fuzz/run.sh        # optional: ~254,000 random comparisons, must report 0 mismatches
+tools/differential-fuzz/run.sh        # optional: ~577,000 random comparisons, must report 0 mismatches
 ```
 
 What this proves: the committed `GoldenVectors.kt` was not hand-written —

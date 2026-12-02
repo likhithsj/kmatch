@@ -84,4 +84,52 @@ class FoldTest {
             check(FOLD_OFFSETS[i] <= FOLD_OFFSETS[i + 1]) { "FOLD_OFFSETS not monotonic at $i" }
         }
     }
+
+    // --- fixed in 1.1.0 ------------------------------------------------------
+
+    @Test
+    fun marksThatCarryMeaningAreLeftAlone() {
+        // Japanese voiced kana used to be split into base + combining mark,
+        // which searchFold then turned into a space.
+        for (word in listOf("がっこう", "ガラス", "ぶどう", "パン")) {
+            assertSame(word, stripAccents(word))
+            assertEquals(word, searchFold(word))
+        }
+        // Thai and Lao SARA AM, and an Indic nukta letter.
+        for (word in listOf("ทำ", "ນ້ຳ", "क़िला")) {
+            assertSame(word, stripAccents(word))
+            assertEquals(defaultProcess(word), searchFold(word))
+        }
+        assertEquals(100.0, Fuzz.ratio("がっこう", "がっこう", processor = ::searchFold))
+    }
+
+    @Test
+    fun hebrewPunctuationIsKeptSoWordsStaySeparate() {
+        // Points are still removed...
+        assertEquals("שלום", stripAccents("שָׁלוֹם"))
+        // ...but the maqaf (a hyphen) is punctuation, not a point.
+        assertEquals("בית־ספר", stripAccents("בית־ספר"))
+        assertEquals("בית ספר", searchFold("בית־ספר"))
+        assertEquals(defaultProcess("בית־ספר"), searchFold("בית־ספר"))
+        assertEquals(100.0, Fuzz.tokenSetRatio("ספר", "בית־ספר", processor = ::searchFold))
+    }
+
+    @Test
+    fun capitalSharpSFolds() {
+        assertEquals("STRASSE", stripAccents("STRAẞE"))
+        assertEquals("strasse", searchFold("STRAẞE"))
+        assertEquals(100.0, Fuzz.ratio("STRAẞE", "Straße", processor = ::searchFold))
+    }
+
+    @Test
+    fun searchFoldCompactCollapsesRunsOfSpaces() {
+        assertEquals("bacon  gouda   egg", searchFold("Bacon, Gouda & Egg"))
+        assertEquals("bacon gouda egg", searchFoldCompact("Bacon, Gouda & Egg"))
+        assertEquals("caffe latte", searchFoldCompact("  Caffè —  Latte!! "))
+        assertEquals("", searchFoldCompact(" !?! "))
+        assertEquals("latte", searchFoldCompact("latte"))
+        // What it buys: the plain ratio no longer pays for punctuation.
+        assertEquals(100.0, Fuzz.ratio("bacon gouda egg", "Bacon, Gouda & Egg", processor = ::searchFoldCompact))
+        assertEquals(true, Fuzz.ratio("bacon gouda egg", "Bacon, Gouda & Egg", processor = ::searchFold) < 100.0)
+    }
 }

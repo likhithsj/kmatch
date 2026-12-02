@@ -37,10 +37,12 @@ item is… the item itself"). Then it does three things before any scoring:
    processing does.)
 2. **Prepare the scorer once.** ➜ [`prepareScorer` — CachedScorer.kt:23](https://github.com/likhithsj/kmatch/blob/f08b4be/src/commonMain/kotlin/io/github/likhithsj/kmatch/CachedScorer.kt#L23).
    This converts the query to code points a single time and pre-builds
-   anything reusable, so the per-item loop doesn't redo query work for
-   every choice. (For 4 items it hardly matters; for 20,000 items scored
-   with `Scorers.Ratio`, where the query's match masks are reused too, it's
-   the difference between 66 ms and 4.6 ms.)
+   anything reusable (its words, their sorted form, the match masks), so
+   the per-item loop doesn't redo query work for every choice. (For 4 items
+   it hardly matters; for 20,000 items with the default scorer it is the
+   difference between 57 ms and 31 ms. `prepareChoices` goes one step
+   further and does the per-item work once as well, for collections you
+   search again and again.)
 3. **Loop over the choices**, keeping the best result seen so far.
 
 The loop also has two smart exits:

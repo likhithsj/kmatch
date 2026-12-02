@@ -73,6 +73,110 @@ class ReadmeSnippetsTest {
     }
 
     @Test
+    fun preparedChoices() {
+        val products = listOf(
+            Product("Caffè Latte", listOf("latte", "milk")),
+            Product("Espresso", listOf("shot", "doppio")),
+            Product("Doppio Macchiato", listOf("espresso", "foam")),
+        )
+        val menu = prepareChoices(products, { it.name }, ::searchFoldCompact)
+        val top = menu.extractTop("cafe late", limit = 2)
+        assertEquals(2, top.size)
+        assertEquals(FieldMatch(products[0], score = 90.0, index = 0, field = 0, rawScore = 90.0), top.first())
+        // Same scores and order as the plain call.
+        assertEquals(
+            extractTop("cafe late", products, keySelector = { it.name }, processor = ::searchFoldCompact, limit = 2)
+                .map { it.index to it.score },
+            top.map { it.index to it.score },
+        )
+        // A list of plain strings.
+        val names = prepareChoices(listOf("Atlanta Falcons", "New York Jets"), ::defaultProcess)
+        assertEquals(1, names.extractOne("new york jets")?.index)
+    }
+
+    @Test
+    fun weightedFields() {
+        val products = listOf(
+            Product("Caffè Latte", listOf("latte", "milk")),
+            Product("Espresso", listOf("shot", "doppio")),
+            Product("Doppio Macchiato", listOf("espresso", "foam")),
+        )
+        // With keySelectors the two tie at 90.0 (and input order puts Espresso first).
+        val unweighted = extractTop("doppio", products,
+            keySelectors = listOf({ it.name }, { it.keywords.joinToString(" ") }),
+            processor = ::searchFold)
+        assertEquals(listOf(90.0, 90.0), unweighted.take(2).map { it.score })
+
+        // Written as in the README.
+        val menu = prepareChoices(products, listOf(
+            Field({ it.name }),                                             // weight 1.0
+            Field({ it.keywords.joinToString(" ") }, weight = 0.85,         // keywords count for less...
+                  scorer = Scorers.TokenSetRatio),                          // ...and are matched as whole words
+        ), ::searchFold)
+        val top = menu.extractTop("doppio")
+        assertEquals(FieldMatch(products[2], score = 90.0, index = 2, field = 0, rawScore = 90.0), top[0])
+        assertEquals(FieldMatch(products[1], score = 85.0, index = 1, field = 1, rawScore = 100.0), top[1])
+    }
+
+    @Test
+    fun inclusiveCutoffs() {
+        val choices = listOf("zzz", "aaaaayy")
+        val best = extractOne("aaaaa", choices, scorer = Scorers.Ratio)!!        // score 83.33333333333334
+        assertEquals(83.33333333333334, best.score)
+        assertEquals(emptyList(), extractAll("aaaaa", choices, scorer = Scorers.Ratio, scoreCutoff = best.score))
+        assertEquals(
+            listOf("aaaaayy"),
+            extractAll("aaaaa", choices, scorer = Scorers.Ratio.inclusive(), scoreCutoff = best.score).map { it.choice },
+        )
+    }
+
+    @Test
+    fun highlightingFoldedText() {
+        assertEquals(listOf(0..4), matchingRanges("caffe", "Caffè Latte", Folding.SearchFold))
+        assertEquals("Caffè", "Caffè Latte".substring(0, 5))
+        assertEquals(listOf(0..5), matchingRanges("strasse", "Straße 12", Folding.SearchFold))
+        assertEquals("Straße", "Straße 12".substring(0, 6))
+        // What the two-argument form does with the original strings.
+        assertEquals(listOf(1..3, 10..10), matchingRanges("caffe", "Caffè Latte"))
+
+        assertEquals(
+            ScoreAlignment(score = 100.0, srcStart = 0, srcEnd = 3, destStart = 5, destEnd = 8),
+            Fuzz.partialRatioAlignment("lat", "iced latte"),
+        )
+        assertEquals(null, Fuzz.partialRatioAlignment("abc", "xyz", scoreCutoff = 50.0))
+    }
+
+    @Test
+    fun compactFold() {
+        assertEquals("bacon  gouda   egg", searchFold("Bacon, Gouda & Egg"))
+        assertEquals("bacon gouda egg", searchFoldCompact("Bacon, Gouda & Egg"))
+        assertEquals(90.9090909090909, Fuzz.ratio("bacon gouda egg", "Bacon, Gouda & Egg", processor = ::searchFold))
+        assertEquals(100.0, Fuzz.ratio("bacon gouda egg", "Bacon, Gouda & Egg", processor = ::searchFoldCompact))
+        // The fold notes.
+        assertEquals("strasse", searchFold("STRAẞE"))
+        assertEquals("がっこう", searchFold("がっこう"))
+        assertEquals("בית ספר", searchFold("בית־ספר"))
+    }
+
+    @OptIn(ExperimentalKmatchApi::class)
+    @Test
+    fun searchAsYouType() {
+        assertEquals(100.0, Fuzz.partialRatio("lat", "chocolate"))
+        assertEquals(100.0, Fuzz.tokenPrefixRatio("lat", "latte"))
+        assertEquals(0.0, Fuzz.tokenPrefixRatio("lat", "chocolate"))
+        assertEquals(100.0, Fuzz.tokenPrefixRatio("iced tea", "iced black tea"))
+        assertEquals(71.42857142857143, Fuzz.tokenPrefixRatio("iced tea", "iced latte"))
+        assertEquals(75.0, Fuzz.tokenPrefixRatio("capu", "cappuccino"))
+
+        val names = listOf("Chocolate Cake", "Iced Caffè Latte", "Latte", "Iced Tea")
+        val top = extractTop("ice la", names, scorer = Scorers.TokenPrefixRatio, processor = ::searchFold)
+        assertEquals(listOf("Iced Caffè Latte" to 100.0, "Iced Tea" to 60.0), top.take(2).map { it.choice to it.score })
+        // The default scorer prefers Iced Tea, narrowly.
+        val default = extractTop("ice la", names, processor = ::searchFold)
+        assertEquals(listOf("Iced Tea" to 71.42857142857143, "Iced Caffè Latte" to 71.25), default.take(2).map { it.choice to it.score })
+    }
+
+    @Test
     fun dedupeAndHighlighting() {
         assertEquals(
             listOf("Frodo Baggins", "Gandalf"),

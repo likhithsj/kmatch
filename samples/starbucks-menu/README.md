@@ -41,7 +41,7 @@ is slow. To run on a device, put your Apple team id in
 
 The sample reuses the repository root's Gradle wrapper like every other
 sample, and depends on the **published** artifact
-(`io.github.likhithsj:kmatch:1.0.0` from Maven Central, pinned in
+(`io.github.likhithsj:kmatch:1.0.1` from Maven Central, pinned in
 `gradle/libs.versions.toml`) — exactly what an app team would write, not a
 `project()` dependency on this repository.
 

@@ -51,7 +51,13 @@ Question it answers: *"does the SHORT string appear, roughly, somewhere
 INSIDE the long one?"*
 
 How: slide a window the size of the short string across the long string,
-compute `ratio` for every window, keep the best.
+compute `ratio` for every window, keep the best. (The code does not really
+visit every window: like RapidFuzz's C++ it scores windows far apart first
+and only looks between two of them when the gap could still hide a better
+score. The answer is the same as visiting them all.)
+
+`Fuzz.partialRatioAlignment` returns the same score together with *which*
+window won, so a UI can show where the match is.
 
 ```
 partialRatio("this is a test", "this is a test!") = 100
@@ -160,9 +166,10 @@ both strings are lowercased/de-punctuated *first*, and only then scored.
 That's why `ratio("Test String!", "test string", processor = ::defaultProcess)`
 is 100: after processing, the strings are literally identical. The scorers
 themselves never make case/punctuation decisions — that's the processor's
-job, and you can supply your own. The library ships one more: `searchFold`,
-which strips accents and then applies `defaultProcess`. The playground's
-"fold diacritics" checkbox switches to it.
+job, and you can supply your own. The library ships two more: `searchFold`,
+which strips accents and then applies `defaultProcess` (the playground's
+"fold diacritics" checkbox switches to it), and `searchFoldCompact`, which
+also collapses the runs of spaces that punctuation leaves behind.
 
 **Next:** [04-the-bit-parallel-trick.md](04-the-bit-parallel-trick.md) —
 how the backbone-counting is made absurdly fast.
