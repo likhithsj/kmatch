@@ -66,6 +66,8 @@ if [ -s build/compare/removed.txt ]; then
     exit 1
 fi
 echo "No declaration of the published version is missing or renamed."
+echo "-- every declaration of the new framework, for the Kotlin-to-Swift name audit:"
+cat build/compare/local.txt
 
 echo "== Swift code written for the published version, unchanged, against the new framework =="
 run_swift Verify
