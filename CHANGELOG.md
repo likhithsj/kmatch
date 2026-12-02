@@ -5,7 +5,7 @@ as `io.github.likhithsj:kmatch:<version>`. Scoring is a parity contract with
 RapidFuzz 3.14.5: a score changes between versions only to close a gap with
 RapidFuzz, and every such change is listed here.
 
-## 1.1.0
+## 1.1.0 — 2026-12-02
 
 A feature release for search boxes. Additive only: no public signature was
 removed or changed, so code compiled against 1.0.x links unchanged, and the
